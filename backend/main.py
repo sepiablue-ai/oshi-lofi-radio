@@ -240,7 +240,9 @@ def create_app(
 
         @app.get("/")
         async def serve_index() -> FileResponse:
-            return FileResponse(FRONTEND_DIST_DIR / "index.html")
+            # index.html names the hashed JS/CSS of the current build: a cached copy from an older build points
+            # at files that no longer exist (blank page), so the browser must revalidate it every time
+            return FileResponse(FRONTEND_DIST_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
     return app
 
