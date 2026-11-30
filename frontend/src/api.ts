@@ -6,21 +6,33 @@ import type {
   ScenePayload,
   TimeSlot,
 } from "./types";
+import type { PromptLabels } from "./i18n";
+
+export class ApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+async function jsonResponse<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    const text = await res.text();
+    throw new ApiError(res.status, text || `HTTP ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     ...init,
   });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || `HTTP ${res.status}`);
-  }
-  return (await res.json()) as T;
+  return jsonResponse<T>(res);
 }
 
 export const api = {
   getState: () => jsonFetch<AppStateResponse>("/api/state"),
+  getPromptLabels: () => jsonFetch<PromptLabels>("/api/prompt-labels"),
 
   advanceScene: (
     reason: "track_end" | "manual_skip" | "pomodoro_break" = "track_end",
@@ -96,10 +108,7 @@ export const api = {
     const form = new FormData();
     form.append("file", file);
     const res = await fetch("/api/character/upload", { method: "POST", body: form });
-    if (!res.ok) {
-      throw new Error(await res.text());
-    }
-    return (await res.json()) as { filename: string; characters: string[] };
+    return jsonResponse<{ filename: string; characters: string[] }>(res);
   },
 };
 

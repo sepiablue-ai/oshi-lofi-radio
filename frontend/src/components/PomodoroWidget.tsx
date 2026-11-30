@@ -1,18 +1,20 @@
 import { useEffect, useState } from "react";
 import { Coffee, Pause, Play, RotateCcw, Timer } from "lucide-react";
 import { api } from "../api";
+import type { ShowToast, Translate } from "../i18n";
 import type { PomodoroPhase } from "../types";
 
 interface PomodoroWidgetProps {
   hasScene: boolean;
   onPhaseChange?: (phase: PomodoroPhase) => void;
-  onUnlockToast?: (message: string) => void;
+  onUnlockToast?: ShowToast;
+  t: Translate;
 }
 
 const BREAK_SECONDS = 5 * 60;
 const WORK_PRESETS = [10, 25, 50];
 
-export function PomodoroWidget({ hasScene, onPhaseChange, onUnlockToast }: PomodoroWidgetProps) {
+export function PomodoroWidget({ hasScene, onPhaseChange, onUnlockToast, t }: PomodoroWidgetProps) {
   const [workMinutes, setWorkMinutes] = useState(25);
   const [phase, setPhase] = useState<PomodoroPhase>("work");
   const [remaining, setRemaining] = useState(25 * 60);
@@ -35,11 +37,7 @@ export function PomodoroWidget({ hasScene, onPhaseChange, onUnlockToast }: Pomod
             is_running: true,
             remaining_seconds: nextSeconds,
           });
-          if (nextPhase === "break") {
-            onUnlockToast?.("お疲れさまでした！休憩タイムです。休憩モーションのシーンを優先準備します。");
-          } else {
-            onUnlockToast?.("作業タイム再開！一緒に頑張りましょう。");
-          }
+          onUnlockToast?.(nextPhase === "break" ? "breakStarted" : "workStarted");
           return nextSeconds;
         }
         return prev - 1;
@@ -108,29 +106,29 @@ export function PomodoroWidget({ hasScene, onPhaseChange, onUnlockToast }: Pomod
           type="button"
           className={`mini-tab ${phase === "work" ? "active" : ""}`}
           onClick={() => switchPhase("work")}
-          title={`${workMinutes}分作業モード`}
+          title={t("workMode", { count: workMinutes })}
         >
-          <Timer size={13} /> 作業
+          <Timer size={13} /> {t("work")}
         </button>
         <button
           type="button"
           className={`mini-tab ${phase === "break" ? "active" : ""}`}
           onClick={() => switchPhase("break")}
-          title="5分休憩モード（休憩シーン優先）"
+          title={t("restMode")}
         >
-          <Coffee size={13} /> 休憩
+          <Coffee size={13} /> {t("rest")}
         </button>
       </div>
       <select
         className="pomodoro-select"
-        aria-label="作業タイマー分数"
+        aria-label={t("timerDuration")}
         value={workMinutes}
         disabled={running}
         onChange={(e) => handleWorkMinutesChange(Number(e.target.value))}
       >
         {WORK_PRESETS.map((m) => (
           <option key={m} value={m}>
-            {m}分
+            {t("minutes", { count: m })}
           </option>
         ))}
       </select>
@@ -142,11 +140,11 @@ export function PomodoroWidget({ hasScene, onPhaseChange, onUnlockToast }: Pomod
         className="icon-btn sm"
         disabled={!hasScene}
         onClick={toggleRun}
-        title={!hasScene ? "最初のシーン生成完了後に開始できます" : running ? "一時停止" : "タイマー開始"}
+        title={t(!hasScene ? "timerWait" : running ? "pause" : "timerStart")}
       >
         {running ? <Pause size={14} /> : <Play size={14} />}
       </button>
-      <button type="button" className="icon-btn sm" onClick={reset} title="リセット">
+      <button type="button" className="icon-btn sm" onClick={reset} title={t("timerReset")}>
         <RotateCcw size={14} />
       </button>
     </div>

@@ -9,18 +9,21 @@ BGM のスタイル文の先頭に入ります。`bpm` はテンポの範囲で�
 
 ## lofi_hiphop
 - label: ローファイ・ヒップホップ
+- label_en: Lo-fi hip-hop
 - weight: 2
 - bpm: 70-86
 - audio: lofi hip hop, laid-back head-nodding groove
 
 ## jazzy_chillhop
 - label: ジャズ系チルホップ
+- label_en: Jazzy chillhop
 - weight: 2
 - bpm: 80-92
 - audio: jazzy chillhop, light swing feel
 
 ## bossa_nova
 - label: ボサノバ
+- label_en: Bossa nova
 - weight: 1.5
 - bpm: 84-100
 - audio: bossa nova lounge, gentle syncopated groove
@@ -28,6 +31,7 @@ BGM のスタイル文の先頭に入ります。`bpm` はテンポの範囲で�
 
 ## city_pop
 - label: シティポップ風
+- label_en: City pop
 - weight: 1.2
 - bpm: 88-102
 - excludes: time:night
@@ -36,12 +40,14 @@ BGM のスタイル文の先頭に入ります。`bpm` はテンポの範囲で�
 
 ## neo_soul
 - label: ネオソウル
+- label_en: Neo-soul
 - weight: 1.2
 - bpm: 70-84
 - audio: neo soul instrumental, smooth and warm
 
 ## ambient_piano
 - label: アンビエント・ピアノ
+- label_en: Ambient piano
 - weight: 1
 - bpm: 60-70
 - audio: ambient piano, slow spacious atmosphere
@@ -49,6 +55,7 @@ BGM のスタイル文の先頭に入ります。`bpm` はテンポの範囲で�
 
 ## acoustic_folk
 - label: アコースティック
+- label_en: Acoustic folk
 - weight: 1.2
 - bpm: 76-92
 - excludes: time:night
@@ -57,12 +64,14 @@ BGM のスタイル文の先頭に入ります。`bpm` はテンポの範囲で�
 
 ## dream_pop
 - label: ドリームポップ風
+- label_en: Dream pop
 - weight: 1
 - bpm: 72-86
 - audio: dreamy chill pop instrumental, airy and soft
 
 ## classical_lofi
 - label: クラシカル・ピアノ
+- label_en: Classical piano
 - weight: 1
 - bpm: 64-76
 - audio: lofi classical piano study, gentle and tender
@@ -70,6 +79,7 @@ BGM のスタイル文の先頭に入ります。`bpm` はテンポの範囲で�
 
 ## late_night_jazz
 - label: 夜のジャズトリオ
+- label_en: Late-night jazz trio
 - weight: 1.2
 - bpm: 62-76
 - excludes: time:morning, time:daytime
@@ -78,6 +88,7 @@ BGM のスタイル文の先頭に入ります。`bpm` はテンポの範囲で�
 
 ## chillwave
 - label: チルウェイブ
+- label_en: Chillwave
 - weight: 1
 - bpm: 76-90
 - excludes: time:morning
@@ -85,6 +96,7 @@ BGM のスタイル文の先頭に入ります。`bpm` はテンポの範囲で�
 
 ## sunny_morning
 - label: 爽やかな朝の曲
+- label_en: Sunny morning
 - weight: 1.5
 - bpm: 82-96
 - requires: time:morning

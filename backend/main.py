@@ -29,6 +29,7 @@ from backend.models import (
     WorkHeartbeatRequest,
 )
 from backend.orchestrator import SceneOrchestrator
+from backend.prompt_parts import PARTS
 from backend.storage import ALLOWED_IMAGE_EXTENSIONS, StorageManager
 
 
@@ -78,6 +79,14 @@ def create_app(
     @app.get("/api/state", response_model=AppStateResponse)
     async def get_state() -> AppStateResponse:
         return orchestrator.get_state()
+
+    @app.get("/api/prompt-labels")
+    async def get_prompt_labels() -> dict[str, dict[str, str]]:
+        return {
+            part.key: {"ja": part.label, "en": part.label_en}
+            for parts in PARTS.values()
+            for part in parts
+        }
 
     @app.post("/api/player/advance")
     async def advance_player(req: AdvanceRequest) -> dict[str, Any]:

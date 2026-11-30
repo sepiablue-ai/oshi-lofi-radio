@@ -608,6 +608,12 @@ body,
   color: var(--accent);
 }
 
+.language-setting-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .select-input,
 .text-input {
   width: 100%;

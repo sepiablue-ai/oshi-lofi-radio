@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  Globe,
   Heart,
   ImagePlus,
   Play,
@@ -9,7 +10,16 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api } from "../api";
+import { api, ApiError } from "../api";
+import {
+  LANGUAGES,
+  executionModeLabels,
+  sceneLabel,
+  type Language,
+  type PromptLabels,
+  type ShowToast,
+  type Translate,
+} from "../i18n";
 import type {
   AppStateResponse,
   ExecutionMode,
@@ -26,7 +36,11 @@ interface SideDrawerProps {
   onClose: () => void;
   state: AppStateResponse;
   onRefresh: () => Promise<void>;
-  onToast: (msg: string) => void;
+  onToast: ShowToast;
+  language: Language;
+  onLanguageChange: (language: Language) => void;
+  promptLabels: PromptLabels;
+  t: Translate;
 }
 
 export function SideDrawer({
@@ -37,6 +51,10 @@ export function SideDrawer({
   state,
   onRefresh,
   onToast,
+  language,
+  onLanguageChange,
+  promptLabels,
+  t,
 }: SideDrawerProps) {
   const [busy, setBusy] = useState(false);
   const [vidWidth, setVidWidth] = useState(state.user_state.settings.video_width ?? 1216);
@@ -54,10 +72,10 @@ export function SideDrawer({
     setBusy(true);
     try {
       const res = await api.uploadCharacter(file);
-      onToast(`推しキャラ画像「${res.filename}」を登録しました！次回生成から反映されます。`);
+      onToast("uploadedImage", { filename: res.filename });
       await onRefresh();
     } catch (err) {
-      onToast(`アップロード失敗: ${String(err)}`);
+      onToast(err instanceof ApiError && err.status === 400 ? "unsupportedImage" : "uploadFailed");
     } finally {
       setBusy(false);
     }
@@ -73,7 +91,7 @@ export function SideDrawer({
           audio_command: audCmd,
         },
       });
-      onToast("ワーカーコマンド設定を保存しました。");
+      onToast("commandsSaved");
       await onRefresh();
     } finally {
       setBusy(false);
@@ -89,17 +107,17 @@ export function SideDrawer({
             className={tab === "favorites" ? "active" : ""}
             onClick={() => onTabChange("favorites")}
           >
-            <Heart size={15} /> お気に入り ({state.favorites.length})
+            <Heart size={15} /> {t("favoritesCount", { count: state.favorites.length })}
           </button>
           <button
             type="button"
             className={tab === "settings" ? "active" : ""}
             onClick={() => onTabChange("settings")}
           >
-            <Settings size={15} /> 設定
+            <Settings size={15} /> {t("settings")}
           </button>
         </div>
-        <button type="button" className="icon-btn sm" onClick={onClose} aria-label="閉じる">
+        <button type="button" className="icon-btn sm" onClick={onClose} aria-label={t("close")}>
           <X size={16} />
         </button>
       </div>
@@ -107,7 +125,7 @@ export function SideDrawer({
       <div className="drawer-body">
         {tab === "favorites" && (
           <div className="drawer-section">
-            <div className="setting-label">再生モード（保存済み {state.buffer_count} シーン）</div>
+            <div className="setting-label">{t("savedCount", { count: state.buffer_count })}</div>
             <div className="mode-options">
               <button
                 type="button"
@@ -116,11 +134,11 @@ export function SideDrawer({
                 onClick={async () => {
                   await api.setPlaybackMode("infinite");
                   await onRefresh();
-                  onToast("新しく生成し続けるに切り替えました");
+                  onToast("modeChanged");
                 }}
               >
-                <strong>新しく生成し続ける</strong>
-                <span className="muted small">GPU で新しいシーンと曲を作りながら流します。</span>
+                <strong>{t("generateContinuously")}</strong>
+                <span className="muted small">{t("generateContinuouslyDescription")}</span>
               </button>
               <button
                 type="button"
@@ -129,11 +147,11 @@ export function SideDrawer({
                 onClick={async () => {
                   await api.setPlaybackMode("library");
                   await onRefresh();
-                  onToast("保存済みをランダム再生に切り替えました");
+                  onToast("modeChanged");
                 }}
               >
-                <strong>保存済みをランダム再生</strong>
-                <span className="muted small">これまでに作ったシーンを、GPU を使わずにランダムで流します。</span>
+                <strong>{t("shuffleSaved")}</strong>
+                <span className="muted small">{t("shuffleSavedDescription")}</span>
               </button>
               <button
                 type="button"
@@ -142,34 +160,34 @@ export function SideDrawer({
                 onClick={async () => {
                   await api.setPlaybackMode("favorites_only");
                   await onRefresh();
-                  onToast("お気に入りだけ再生に切り替えました");
+                  onToast("modeChanged");
                 }}
               >
-                <strong>お気に入りだけ再生</strong>
-                <span className="muted small">ハートで保存したシーンだけを順番に流します。</span>
+                <strong>{t("favoritesOnly")}</strong>
+                <span className="muted small">{t("favoritesOnlyDescription")}</span>
               </button>
             </div>
 
             {state.favorites.length === 0 ? (
               <p className="empty-note">
-                まだお気に入りシーンがありません。下のハートボタンで今のシーンを永久保存できます。
+                {t("noFavorites")}
               </p>
             ) : (
               <div className="scene-list">
                 {state.favorites.map((fav) => (
                   <div key={fav.scene_id} className="scene-card">
-                    <img src={fav.keyframe_url} alt={fav.action_label} className="scene-thumb" />
+                    <img src={fav.keyframe_url} alt="" className="scene-thumb" />
                     <div className="scene-card-info">
-                      <div className="scene-card-title">{fav.action_label || fav.action}</div>
+                      <div className="scene-card-title">{sceneLabel(fav, promptLabels, language, t)}</div>
                       <div className="muted small">
-                        {fav.time_slot_label || fav.time_slot} ・ {Math.round(fav.audio_duration_sec)}秒
+                        {t(fav.time_slot)}{t("detailSeparator")}{t("seconds", { count: Math.round(fav.audio_duration_sec) })}
                       </div>
                     </div>
                     <div className="scene-card-actions">
                       <button
                         type="button"
                         className="icon-btn sm"
-                        title="このシーンを今すぐ再生"
+                        title={t("playFavorite")}
                         onClick={async () => {
                           await api.selectScene(fav.scene_id);
                           await onRefresh();
@@ -180,7 +198,7 @@ export function SideDrawer({
                       <button
                         type="button"
                         className="icon-btn sm danger"
-                        title="お気に入り解除"
+                        title={t("removeFavorite")}
                         onClick={async () => {
                           await api.deleteFavorite(fav.scene_id);
                           await onRefresh();
@@ -199,14 +217,28 @@ export function SideDrawer({
         {tab === "settings" && (
           <div className="drawer-section">
             <div className="setting-group">
-              <label className="setting-label">推しキャラ元絵 (i2iリファレンス)</label>
+              <label className="setting-label language-setting-label" htmlFor="display-language">
+                <Globe size={14} aria-hidden="true" /> {t("language")}
+              </label>
+              <select
+                id="display-language"
+                className="select-input"
+                value={language}
+                onChange={(e) => onLanguageChange(e.target.value as Language)}
+              >
+                <option value="ja" lang="ja">{LANGUAGES.ja}</option>
+                <option value="en" lang="en">{LANGUAGES.en}</option>
+              </select>
+            </div>
+            <div className="setting-group">
+              <label className="setting-label">{t("referenceImage")}</label>
               <div className="upload-row">
                 <label className="pill-btn">
-                  <ImagePlus size={14} /> 画像を選択
+                  <ImagePlus size={14} /> {t("chooseImage")}
                   <input type="file" accept=".png,.jpg,.jpeg,.webp" hidden onChange={handleUploadCharacter} />
                 </label>
                 <span className="muted small">
-                  {state.user_state.settings.selected_character ?? "未設定（デフォルトイラスト）"}
+                  {state.user_state.settings.selected_character ?? t("defaultImage")}
                 </span>
               </div>
               {state.characters.length > 0 && (
@@ -218,7 +250,7 @@ export function SideDrawer({
                     await onRefresh();
                   }}
                 >
-                  <option value="">デフォルト</option>
+                  <option value="">{t("defaultOption")}</option>
                   {state.characters.map((ch) => (
                     <option key={ch} value={ch}>
                       {ch}
@@ -229,8 +261,9 @@ export function SideDrawer({
             </div>
 
             <div className="setting-group">
-              <label className="setting-label">時間帯連動オーバーライド</label>
+              <label className="setting-label" htmlFor="scene-time">{t("timeOverride")}</label>
               <select
+                id="scene-time"
                 className="select-input"
                 value={state.user_state.settings.time_slot_override}
                 onChange={async (e) => {
@@ -238,17 +271,18 @@ export function SideDrawer({
                   await onRefresh();
                 }}
               >
-                <option value="auto">自動（OS現在時刻に連動）</option>
-                <option value="morning">朝 (Morning)</option>
-                <option value="daytime">昼 (Daytime)</option>
-                <option value="evening">夕 (Evening)</option>
-                <option value="night">夜 (Night)</option>
+                <option value="auto">{t("automaticTime")}</option>
+                <option value="morning">{t("morning")}</option>
+                <option value="daytime">{t("daytime")}</option>
+                <option value="evening">{t("evening")}</option>
+                <option value="night">{t("night")}</option>
               </select>
             </div>
 
             <div className="setting-group">
-              <label className="setting-label">生成エンジンモード</label>
+              <label className="setting-label" htmlFor="generation-engine">{t("generationEngine")}</label>
               <select
+                id="generation-engine"
                 className="select-input"
                 value={state.user_state.settings.execution_mode}
                 onChange={async (e) => {
@@ -256,14 +290,14 @@ export function SideDrawer({
                   await onRefresh();
                 }}
               >
-                <option value="mock">CPUモック生成（GPU不使用・即動作確認）</option>
-                <option value="comfyui">ローカルComfyUI GPU生成（P-H3-Image / pi-H3 fl2va / YuE2）</option>
-                <option value="command">外部モデルCLI実行（カスタムコマンド）</option>
+                {(Object.keys(executionModeLabels) as ExecutionMode[]).map((mode) => (
+                  <option key={mode} value={mode}>{t(executionModeLabels[mode])}</option>
+                ))}
               </select>
             </div>
 
             <div className="setting-group">
-              <label className="setting-label">動画生成解像度（32px倍数・pi-H3 2step）</label>
+              <label className="setting-label">{t("videoResolution")}</label>
               <div className="button-row">
                 <input
                   type="number"
@@ -274,7 +308,7 @@ export function SideDrawer({
                   step={32}
                   value={vidWidth}
                   onChange={(e) => setVidWidth(Number(e.target.value))}
-                  aria-label="幅"
+                  aria-label={t("width")}
                 />
                 <span>×</span>
                 <input
@@ -286,7 +320,7 @@ export function SideDrawer({
                   step={32}
                   value={vidHeight}
                   onChange={(e) => setVidHeight(Number(e.target.value))}
-                  aria-label="高さ"
+                  aria-label={t("height")}
                 />
                 <button
                   type="button"
@@ -299,10 +333,10 @@ export function SideDrawer({
                     setVidHeight(h);
                     await api.patchSettings({ video_width: w, video_height: h });
                     await onRefresh();
-                    onToast(`生成解像度を ${w}×${h} に変更しました。`);
+                    onToast("resolutionChanged", { width: w, height: h });
                   }}
                 >
-                  適用
+                  {t("apply")}
                 </button>
               </div>
               <div className="button-row">
@@ -320,7 +354,7 @@ export function SideDrawer({
                       setVidHeight(ph);
                       await api.patchSettings({ video_width: pw, video_height: ph });
                       await onRefresh();
-                      onToast(`生成解像度を ${pw}×${ph} に変更しました。`);
+                      onToast("resolutionChanged", { width: pw, height: ph });
                     }}
                   >
                     {pw}×{ph}
@@ -330,78 +364,82 @@ export function SideDrawer({
             </div>
 
             <div className="setting-group">
-              <label className="setting-label">BGM ボーカル設定（YuE2）</label>
+              <label className="setting-label" htmlFor="music-vocals">{t("vocals")}</label>
               <select
+                id="music-vocals"
                 className="select-input"
                 value={state.user_state.settings.vocal_mode ?? "instrumental"}
                 onChange={async (e) => {
                   const mode = e.target.value as VocalMode;
                   await api.patchSettings({ vocal_mode: mode });
                   await onRefresh();
-                  onToast(mode === "english_vocal" ? "歌あり（英語ボーカル）に設定しました。" : "歌なし（純インストゥルメンタル）に設定しました。");
+                  onToast("vocalsChanged");
                 }}
               >
-                <option value="instrumental">歌なし（純インストゥルメンタル・作業向け）</option>
-                <option value="english_vocal">歌あり（英語ボーカル・チルポップ）</option>
+                <option value="instrumental">{t("vocalInstrumental")}</option>
+                <option value="english_vocal">{t("vocalEnglish")}</option>
               </select>
             </div>
 
             <div className="setting-group">
-              <label className="setting-label">1パートの構成（曲の長さ / カット数）</label>
+              <label className="setting-label">{t("trackStructure")}</label>
               <div className="button-row">
                 <select
                   className="select-input"
+                  aria-label={t("trackLength")}
                   style={{ width: "48%" }}
                   value={Math.round(state.user_state.settings.mock_audio_duration_sec ?? 200)}
                   onChange={async (e) => {
                     const sec = Number(e.target.value);
                     await api.patchSettings({ mock_audio_duration_sec: sec });
                     await onRefresh();
-                    onToast(`1パートBGM長を ${sec}秒 に変更しました。`);
+                    onToast("durationChanged", { count: sec });
                   }}
                 >
-                  <option value={90}>90秒（1.5分）</option>
-                  <option value={180}>180秒（3分）</option>
-                  <option value={200}>200秒（約3分20秒・標準）</option>
-                  <option value={240}>240秒（4分）</option>
+                  <option value={90}>{t("seconds", { count: 90 })}</option>
+                  <option value={180}>{t("seconds", { count: 180 })}</option>
+                  <option value={200}>{t("optionDefault", { option: t("seconds", { count: 200 }) })}</option>
+                  <option value={240}>{t("seconds", { count: 240 })}</option>
                 </select>
                 <select
                   className="select-input"
+                  aria-label={t("cutsPerTrack")}
                   style={{ width: "48%" }}
                   value={state.user_state.settings.video_loop_variants ?? 3}
                   onChange={async (e) => {
                     const n = Number(e.target.value);
                     await api.patchSettings({ video_loop_variants: n });
                     await onRefresh();
-                    onToast(`1パート内のシーン数を ${n}カット に変更しました。`);
+                    onToast("cutsChanged", { count: n });
                   }}
                 >
-                  <option value={1}>1シーン / パート</option>
-                  <option value={2}>2シーン / パート</option>
-                  <option value={3}>3シーン / パート（標準）</option>
+                  <option value={1}>{t("oneCut")}</option>
+                  <option value={2}>{t("multipleCuts", { count: 2 })}</option>
+                  <option value={3}>{t("optionDefault", { option: t("multipleCuts", { count: 3 }) })}</option>
                 </select>
               </div>
             </div>
 
             <div className="setting-group">
-              <label className="setting-label">動画アップスケーラ（軽量アニメ向け）</label>
+              <label className="setting-label" htmlFor="video-upscaler">{t("upscaler")}</label>
               <select
+                id="video-upscaler"
                 className="select-input"
                 value={state.user_state.settings.video_upscale_model ?? "realesr-animevideov3-x2"}
                 onChange={async (e) => {
                   await api.patchSettings({ video_upscale_model: e.target.value });
                   await onRefresh();
-                  onToast(`アップスケーラを「${e.target.value}」に変更しました。`);
+                  onToast("upscalerChanged");
                 }}
               >
-                <option value="realesr-animevideov3-x2">realesr-animevideov3（2倍・超軽量アニメ・推奨）</option>
-                <option value="none">なし（生成解像度のまま・最速）</option>
-                <option value="RealESRGAN_x2plus.pth">RealESRGAN_x2plus.pth（ComfyUI内2倍・高精細/低速）</option>
+                <option value="realesr-animevideov3-x2">{t("upscaleAnime")}</option>
+                <option value="none">{t("upscaleNone")}</option>
+                <option value="RealESRGAN_x2plus.pth">{t("upscaleComfy")}</option>
               </select>
             </div>
 
             <div className="setting-group">
-              <label className="setting-label">外部ワーカーコマンド設定 (commandモード用)</label>
+              <label className="setting-label">{t("workerCommands")}</label>
               <input
                 className="text-input"
                 placeholder="P-H3-Image: python run_ph3.py --prompt &quot;{prompt}&quot; --ref &quot;{reference}&quot; --out &quot;{output}&quot;"
@@ -421,16 +459,16 @@ export function SideDrawer({
                 onChange={(e) => setAudCmd(e.target.value)}
               />
               <button type="button" className="pill-btn" disabled={busy} onClick={handleSaveCommands}>
-                コマンド設定を保存
+                {t("saveCommands")}
               </button>
             </div>
 
             <div className="setting-group">
-              <label className="setting-label">自動先読み生成 (無限サイクル)</label>
+              <label className="setting-label">{t("automaticGeneration")}</label>
               <div className="mode-card">
                 <div>
-                  <strong>次シーンを自動で生成し続ける</strong>
-                  <p className="muted small">再生中に裏で次シーンを先読みし、曲の区切りで切替えます。</p>
+                  <strong>{t("generateAhead")}</strong>
+                  <p className="muted small">{t("generateAheadDescription")}</p>
                 </div>
                 <button
                   type="button"
@@ -440,16 +478,16 @@ export function SideDrawer({
                     const nextVal = !state.user_state.settings.auto_generate_next;
                     await api.patchSettings({ auto_generate_next: nextVal });
                     await onRefresh();
-                    onToast(nextVal ? "自動先読み生成をONにしました。" : "自動先読み生成をOFFにしました。");
+                    onToast(nextVal ? "autoEnabled" : "autoDisabled");
                   }}
                 >
-                  {state.user_state.settings.auto_generate_next ? "ON" : "OFF"}
+                  {t(state.user_state.settings.auto_generate_next ? "on" : "off")}
                 </button>
               </div>
             </div>
 
             <div className="setting-group">
-              <label className="setting-label">手動コントロール</label>
+              <label className="setting-label">{t("manualControls")}</label>
               <div className="button-row">
                 <button
                   type="button"
@@ -457,10 +495,10 @@ export function SideDrawer({
                   disabled={state.generation.is_running}
                   onClick={async () => {
                     await api.triggerGeneration({ force: false });
-                    onToast("次シーンのバックグラウンド生成を開始しました。");
+                    onToast("generationStarted");
                   }}
                 >
-                  <RefreshCw size={14} /> 次シーンを今すぐ先読み生成
+                  <RefreshCw size={14} /> {t("generateNext")}
                 </button>
                 <button
                   type="button"
@@ -469,10 +507,10 @@ export function SideDrawer({
                   onClick={async () => {
                     await api.cancelGeneration();
                     await onRefresh();
-                    onToast("生成を止めました。");
+                    onToast("generation_cancelled");
                   }}
                 >
-                  <Square size={14} /> 生成を止める
+                  <Square size={14} /> {t("stopGeneration")}
                 </button>
               </div>
             </div>

@@ -14,6 +14,10 @@ VocalMode = Literal["instrumental", "english_vocal"]
 PlaybackMode = Literal["infinite", "library", "favorites_only"]
 PomodoroPhase = Literal["idle", "work", "break"]
 PipelineStep = Literal["idle", "image", "video", "audio", "finalizing", "error"]
+GenerationMessageKey = Literal[
+    "idle", "unwatched", "cancelled", "upscale", "repair", "image", "video",
+    "audio", "finalizing", "next_cuts", "remaining_cuts", "first_ready", "next_ready", "error",
+]
 
 
 class PromptSet(BaseModel):
@@ -96,10 +100,15 @@ class GenerationStatus(BaseModel):
     is_running: bool = False
     step: PipelineStep = "idle"
     progress: float = 0.0
-    message: str = "待機中"
+    message_key: GenerationMessageKey = "idle"
+    message_params: dict[str, str | int] = Field(default_factory=dict)
     target_scene_id: str | None = None
     last_error: str | None = None
     completed_count: int = 0
+
+    def set_message(self, key: GenerationMessageKey, **params: str | int) -> None:
+        self.message_key = key
+        self.message_params = params
 
 
 class PomodoroStatus(BaseModel):

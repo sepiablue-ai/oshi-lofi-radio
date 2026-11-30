@@ -5,6 +5,9 @@ export type VocalMode = "instrumental" | "english_vocal";
 export type PlaybackMode = "infinite" | "library" | "favorites_only";
 export type PomodoroPhase = "idle" | "work" | "break";
 export type PipelineStep = "idle" | "image" | "video" | "audio" | "finalizing" | "error";
+export type GenerationMessageKey =
+  | "idle" | "unwatched" | "cancelled" | "upscale" | "repair" | "image" | "video"
+  | "audio" | "finalizing" | "next_cuts" | "remaining_cuts" | "first_ready" | "next_ready" | "error";
 
 export interface PromptSet {
   image: string;
@@ -33,6 +36,8 @@ export interface ScenePayload {
   time_slot_label: string;
   is_break_scene: boolean;
   is_rare: boolean;
+  scene_parts?: Record<string, string>;
+  cut_parts?: Record<string, string>[];
   keyframe_url: string;
   video_urls: string[];
   audio_url: string;
@@ -71,7 +76,8 @@ export interface GenerationStatus {
   is_running: boolean;
   step: PipelineStep;
   progress: number;
-  message: string;
+  message_key: GenerationMessageKey;
+  message_params: Record<string, string | number>;
   target_scene_id: string | null;
   last_error: string | null;
   completed_count: number;

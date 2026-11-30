@@ -38,6 +38,7 @@ class PromptPart:
     excludes: frozenset[str] = field(default_factory=frozenset)
     is_break: bool = False
     is_rare: bool = False
+    label_en: str = ""
 
     @property
     def key(self) -> str:
@@ -65,6 +66,7 @@ def parse_axis_markdown(axis: str, text: str) -> list[PromptPart]:
                 axis=axis,
                 id=current_id,
                 label=fields.get("label", current_id),
+                label_en=fields.get("label_en", ""),
                 image=fields.get("image", ""),
                 video=fields.get("video", ""),
                 audio=fields.get("audio", ""),

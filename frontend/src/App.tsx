@@ -21,13 +21,22 @@ import { PomodoroWidget } from "./components/PomodoroWidget";
 import { SideDrawer, type DrawerTab } from "./components/SideDrawer";
 import { VideoStage } from "./components/VideoStage";
 import { useBgmPlayer } from "./hooks/useBgmPlayer";
+import {
+  executionModeLabels,
+  generationLabel,
+  initialLanguage,
+  playbackModeLabels,
+  saveLanguage,
+  sceneLabel,
+  translate,
+  type Language,
+  type MessageKey,
+  type MessageParams,
+  type PromptLabels,
+  type ShowToast,
+  type Translate,
+} from "./i18n";
 import type { AppStateResponse, PlaybackMode, TimeSlot } from "./types";
-
-const PLAYBACK_MODE_LABELS: Record<PlaybackMode, string> = {
-  infinite: "新しく生成（GPU）",
-  library: "保存済みをランダム（GPUなし）",
-  favorites_only: "お気に入りだけ",
-};
 
 function TimeSlotIcon({ slot }: { slot: TimeSlot }) {
   switch (slot) {
@@ -50,21 +59,36 @@ function formatTime(sec: number): string {
 }
 
 export function App() {
+  const [language, setLanguage] = useState(initialLanguage);
+  const [promptLabels, setPromptLabels] = useState<PromptLabels>({});
   const [state, setState] = useState<AppStateResponse | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("favorites");
   const [showPrompts, setShowPrompts] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ key: MessageKey; params?: MessageParams } | null>(null);
   const [wsConnected, setWsConnected] = useState(true);
   const [hudHidden, setHudHidden] = useState(false);
-  const [quitMessage, setQuitMessage] = useState<string | null>(null);
+  const [quitMessage, setQuitMessage] = useState<MessageKey | null>(null);
 
-  const showToast = useCallback((msg: string) => {
+  const t: Translate = (key, params) => translate(language, key, params);
+
+  const showToast = useCallback<ShowToast>((key, params) => {
+    const msg = { key, params };
     setToast(msg);
     window.setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
     }, 3600);
   }, []);
+
+  useEffect(() => {
+    document.documentElement.lang = language;
+    document.title = translate(language, "appTitle");
+  }, [language]);
+
+  const changeLanguage = (next: Language) => {
+    saveLanguage(next);
+    setLanguage(next);
+  };
 
   const refreshState = useCallback(async () => {
     const data = await api.getState();
@@ -72,7 +96,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void refreshState();
+    void refreshState().catch(() => setWsConnected(false));
     const dispose = createStateWebSocket(
       (nextState) => {
         setState(nextState);
@@ -83,6 +107,11 @@ export function App() {
     );
     return dispose;
   }, [refreshState]);
+
+  useEffect(() => {
+    if (!wsConnected) return;
+    void api.getPromptLabels().then(setPromptLabels).catch(console.error);
+  }, [wsConnected]);
 
   const currentScene = state?.current_scene ?? null;
   const nextScene = state?.next_scene ?? null;
@@ -135,10 +164,10 @@ export function App() {
     if (!currentScene) return;
     if (currentScene.is_favorite) {
       await api.deleteFavorite(currentScene.scene_id);
-      showToast("お気に入りから外しました。");
+      showToast("favoriteRemoved");
     } else {
       await api.saveFavorite(currentScene.scene_id);
-      showToast("今のシーンをお気に入りに永久保存しました！");
+      showToast("favoriteAdded");
     }
     await refreshState();
   };
@@ -146,7 +175,7 @@ export function App() {
   const handleSkipNext = async () => {
     const res = await api.advanceScene("manual_skip");
     if (res.fallback_used) {
-      showToast("次シーン生成中のためフォールバック再生中です。");
+      showToast("fallbackPlaying");
     }
     await refreshState();
   };
@@ -160,7 +189,7 @@ export function App() {
     return (
       <div className="loading-screen">
         <Power size={28} />
-        <p>{quitMessage}</p>
+        <p>{t(quitMessage)}</p>
       </div>
     );
   }
@@ -169,10 +198,15 @@ export function App() {
     return (
       <div className="loading-screen">
         <Loader2 size={28} className="spin" />
-        <p>Oshi Lo-Fi Radio を起動しています...</p>
+        <p>{t(wsConnected ? "loading" : "disconnected")}</p>
       </div>
     );
   }
+
+  const currentLabel = currentScene ? sceneLabel(currentScene, promptLabels, language, t) : "";
+  const generation = state.generation;
+  const generationStatus = generationLabel(generation, promptLabels, language, t);
+  const progress = Math.round(generation.progress * 100);
 
   return (
     <div className={`app-shell ${hudHidden ? "hud-faded" : ""}`}>
@@ -187,20 +221,20 @@ export function App() {
       {/* Top HUD */}
       <header className="top-hud">
         <div className="brand-cluster">
-          <label className="live-badge mode-select-wrap" title="再生モード">
+          <label className="live-badge mode-select-wrap" title={t("playbackMode")}>
             <span className={`live-dot ${bgm.isPlaying ? "on" : ""}`} />
             <select
               className="mode-select"
-              aria-label="再生モード"
+              aria-label={t("playbackMode")}
               value={state.playback_mode}
               onChange={async (e) => {
                 const mode = e.target.value as PlaybackMode;
                 await api.setPlaybackMode(mode);
                 await refreshState();
-                showToast(PLAYBACK_MODE_LABELS[mode] + " に切り替えました");
+                showToast("modeChanged");
               }}
             >
-              {(Object.keys(PLAYBACK_MODE_LABELS) as PlaybackMode[]).map((m) => (
+              {(Object.keys(playbackModeLabels) as PlaybackMode[]).map((m) => (
                 <option
                   key={m}
                   value={m}
@@ -209,7 +243,7 @@ export function App() {
                     (m === "library" && state.buffer_count + state.favorites.length === 0)
                   }
                 >
-                  {PLAYBACK_MODE_LABELS[m]}
+                  {t(playbackModeLabels[m])}
                 </option>
               ))}
             </select>
@@ -217,49 +251,51 @@ export function App() {
           {currentScene && (
             <div className="scene-meta-pill">
               <TimeSlotIcon slot={currentScene.time_slot} />
-              <span>{currentScene.time_slot_label || currentScene.time_slot}</span>
-              <span className="sep">・</span>
-              <strong>{currentScene.action_label || currentScene.action}</strong>
-              {currentScene.is_rare && <span className="rare-tag">RARE</span>}
-              {currentScene.is_break_scene && <span className="break-tag">BREAK</span>}
+              <span>{t(currentScene.time_slot)}</span>
+              <span className="sep">{t("detailSeparator")}</span>
+              <strong>{currentLabel}</strong>
+              {currentScene.is_rare && <span className="rare-tag">{t("rare")}</span>}
+              {currentScene.is_break_scene && <span className="break-tag">{t("breakBadge")}</span>}
             </div>
           )}
         </div>
 
         <div className="right-hud-cluster">
-          <PomodoroWidget hasScene={Boolean(currentScene)} onUnlockToast={showToast} />
-          <div className="buffer-pill" title={wsConnected ? state.generation.message : "バックエンドサーバーと切断されています"}>
+          <PomodoroWidget hasScene={Boolean(currentScene)} onUnlockToast={showToast} t={t} />
+          <div className="buffer-pill" title={wsConnected ? generationStatus : t("disconnected")}>
             {!wsConnected ? (
-              <span>サーバー未接続（再接続待機中）</span>
-            ) : state.generation.is_running ? (
+              <span>{t("disconnected")}</span>
+            ) : generation.is_running ? (
               <>
                 <Loader2 size={14} className="spin" />
                 <span>
-                  裏生成: {state.generation.step.toUpperCase()} ({Math.round(state.generation.progress * 100)}%)
+                  {t("progressPercent", { status: t(`step_${generation.step}`), percent: progress })}
                 </span>
                 <button
                   type="button"
                   className="stop-gen-btn"
-                  title="GPUでの生成を止める"
+                  title={t("stopGpu")}
                   onClick={async () => {
                     // Stopping = GPU-free mode: cancels the generation, frees VRAM and keeps music playing
                     await api.setPlaybackMode("library");
                     await refreshState();
-                    showToast("生成を止めて「保存済みをランダム（GPUなし）」にしました。再開は左上で「新しく生成（GPU）」を選びます。");
+                    showToast("switchedToLibrary");
                   }}
                 >
-                  <Square size={11} /> 止める
+                  <Square size={11} /> {t("stop")}
                 </button>
               </>
+            ) : generation.step === "error" ? (
+              <span>{generationStatus}</span>
             ) : state.playback_mode !== "infinite" ? (
-              <span>GPU 停止中（保存済み {state.buffer_count + state.favorites.length} シーン）</span>
+              <span>{t("gpuOff", { count: state.buffer_count + state.favorites.length })}</span>
             ) : nextScene ? (
               <>
                 <span className="ready-dot" />
-                <span>次シーン準備OK ({nextScene.action_label || nextScene.action})</span>
+                <span>{t("nextReady", { action: sceneLabel(nextScene, promptLabels, language, t) })}</span>
               </>
             ) : (
-              <span>Slot B 待機中</span>
+              <span>{t("nextWaiting")}</span>
             )}
           </div>
         </div>
@@ -269,9 +305,12 @@ export function App() {
       {showPrompts && currentScene && (
         <section className="prompt-card">
           <div className="prompt-card-head">
-            <strong>Scene Metadata — {currentScene.scene_id}</strong>
+            <strong>{t("metadata", { id: currentScene.scene_id })}</strong>
             <span className="muted small">
-              mode: {settings?.execution_mode.toUpperCase()} / loops: {currentScene.files.videos.length}
+              {t("metadataMode", {
+                mode: t(executionModeLabels[state.user_state.settings.execution_mode]),
+                count: currentScene.files.videos.length,
+              })}
             </span>
           </div>
           <div className="prompt-row">
@@ -290,22 +329,22 @@ export function App() {
       )}
 
       {/* Toast */}
-      {toast && <div className="toast-banner">{toast}</div>}
+      {toast && <div className="toast-banner">{t(toast.key, toast.params)}</div>}
 
       {/* Waiting overlay when no generated scene exists yet (no mock playback) */}
       {!currentScene ? (
         <div className="waiting-gen-card">
           <Loader2 size={26} className="spin accent" />
-          <strong>最初のシーンを生成しています...</strong>
+          <strong>{t(generation.is_running ? "firstSceneGenerating" : "firstScene")}</strong>
           <p className="muted small">
-            {state.generation.is_running
-              ? `${state.generation.message} (${Math.round(state.generation.progress * 100)}%)`
-              : "生成の開始を待っています"}
+            {generation.is_running
+              ? t("progressPercent", { status: generationStatus, percent: progress })
+              : t(generation.step === "error" ? "generation_error" : "waitingToGenerate")}
           </p>
           <div className="progress-track" style={{ width: "260px" }}>
             <div
               className="progress-fill"
-              style={{ width: `${Math.max(4, Math.round(state.generation.progress * 100))}%` }}
+              style={{ width: `${Math.max(4, progress)}%` }}
             />
           </div>
         </div>
@@ -313,7 +352,7 @@ export function App() {
         !bgm.isPlaying && (
           <button type="button" className="center-play-cta" onClick={() => void bgm.togglePlay()}>
             <Play size={28} />
-            <span>再生して作業をはじめる</span>
+            <span>{t("playAndFocus")}</span>
           </button>
         )
       )}
@@ -325,7 +364,7 @@ export function App() {
             type="button"
             className="play-btn"
             onClick={() => void bgm.togglePlay()}
-            aria-label={bgm.isPlaying ? "一時停止" : "再生"}
+            aria-label={t(bgm.isPlaying ? "pause" : "play")}
           >
             {bgm.isPlaying ? <Pause size={20} /> : <Play size={20} />}
           </button>
@@ -333,7 +372,7 @@ export function App() {
             type="button"
             className="icon-btn"
             onClick={() => void handleSkipNext()}
-            title="次のシーンへクロスフェード遷移"
+            title={t("skip")}
           >
             <SkipForward size={18} />
           </button>
@@ -341,7 +380,7 @@ export function App() {
             type="button"
             className={`icon-btn ${currentScene?.is_favorite ? "favorited" : ""}`}
             onClick={() => void handleToggleFavorite()}
-            title="現在のシーンをお気に入り保存"
+            title={t(currentScene?.is_favorite ? "removeFavorite" : "saveFavorite")}
           >
             <Heart size={18} fill={currentScene?.is_favorite ? "currentColor" : "none"} />
           </button>
@@ -350,7 +389,7 @@ export function App() {
         <div className="dock-center">
           <div className="track-meta">
             <span className="track-title">
-              {currentScene ? `${currentScene.time_slot_label} — ${currentScene.action_label}` : "No Scene"}
+              {currentScene ? `${t(currentScene.time_slot)} — ${currentLabel}` : t("noScene")}
             </span>
             <span className="track-time">
               {formatTime(bgm.currentTime)} / {formatTime(bgm.duration)}
@@ -364,13 +403,13 @@ export function App() {
             step={0.5}
             value={Math.min(bgm.currentTime, bgm.duration || 1)}
             onChange={(e) => bgm.seek(Number(e.target.value))}
-            aria-label="BGMシークバー"
+            aria-label={t("seek")}
           />
         </div>
 
         <div className="dock-right">
           <div className="volume-box">
-            <button type="button" className="icon-btn sm" onClick={bgm.toggleMute} aria-label="ミュート切替">
+            <button type="button" className="icon-btn sm" onClick={bgm.toggleMute} aria-label={t("mute")}>
               {bgm.isMuted || bgm.volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
             </button>
             <input
@@ -381,7 +420,7 @@ export function App() {
               step={0.02}
               value={bgm.isMuted ? 0 : bgm.volume}
               onChange={(e) => bgm.setVolume(Number(e.target.value))}
-              aria-label="音量"
+              aria-label={t("volume")}
             />
           </div>
 
@@ -389,7 +428,7 @@ export function App() {
             type="button"
             className={`icon-btn ${showPrompts ? "active" : ""}`}
             onClick={() => setShowPrompts((v) => !v)}
-            title="プロンプト・メタデータ表示"
+            title={t("showMetadata")}
           >
             <FileText size={17} />
           </button>
@@ -397,7 +436,7 @@ export function App() {
             type="button"
             className="icon-btn"
             onClick={() => openDrawer("favorites")}
-            title="お気に入りアーカイブ"
+            title={t("favoritesArchive")}
           >
             <Heart size={17} />
           </button>
@@ -405,26 +444,26 @@ export function App() {
             type="button"
             className="icon-btn"
             onClick={() => openDrawer("settings")}
-            title="設定・推しキャラ画像"
+            title={t("openSettings")}
           >
             <Settings size={17} />
           </button>
           <button
             type="button"
             className="icon-btn quit-btn"
-            title="アプリを終了"
+            title={t("quit")}
             onClick={async () => {
-              if (!window.confirm("アプリを終了しますか？（生成も止まります）")) return;
+              if (!window.confirm(t("quitConfirm"))) return;
               if (bgm.isPlaying) await bgm.togglePlay();
               try {
                 const res = await api.shutdownApp();
                 setQuitMessage(
                   res.comfyui_stopped
-                    ? "アプリと ComfyUI を終了しました。このタブは閉じて大丈夫です。"
-                    : "アプリを終了しました（ComfyUI は別に起動していたので残しています）。このタブは閉じて大丈夫です。",
+                    ? "quitWithComfy"
+                    : "quitAppOnly",
                 );
               } catch {
-                setQuitMessage("アプリを終了しました。このタブは閉じて大丈夫です。");
+                setQuitMessage("quitMessage");
               }
             }}
           >
@@ -441,6 +480,10 @@ export function App() {
         state={state}
         onRefresh={refreshState}
         onToast={showToast}
+        language={language}
+        onLanguageChange={changeLanguage}
+        promptLabels={promptLabels}
+        t={t}
       />
     </div>
   );

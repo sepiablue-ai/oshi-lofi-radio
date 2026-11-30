@@ -225,7 +225,7 @@ class SceneOrchestrator:
             return
         if self.generation.is_running:
             await self.cancel_generation()
-            self.generation.message = "ブラウザが閉じられたので生成を止めました"
+            self.generation.set_message("unwatched")
         settings = self.storage.load_user_state().settings
         if settings.execution_mode == "comfyui":
             await asyncio.to_thread(self._free_comfyui_vram, settings.comfyui_url)
@@ -454,7 +454,7 @@ class SceneOrchestrator:
         self.generation.is_running = False
         self.generation.step = "idle"
         self.generation.progress = 0.0
-        self.generation.message = "生成をキャンセルしました"
+        self.generation.set_message("cancelled")
         await self.broadcast_state("generation_cancelled")
 
     def _rolling_base(
@@ -666,7 +666,7 @@ class SceneOrchestrator:
         keep_loaded: bool,
         upscale: tuple[Path | None, str],
     ) -> None:
-        """3 s first=last frame loop video (+ optional external 2x upscale). Caller sets generation.message."""
+        """3 s first=last frame loop video (+ optional external 2x upscale). Caller sets the status message."""
         upscale_script, comfy_upscale = upscale
         self.generation.step = "video"
         await self.broadcast_state("generation_progress")
@@ -703,7 +703,7 @@ class SceneOrchestrator:
             args.append("--no-free-vram")
         await self._run_worker("backend.workers.gen_video", args)
         if upscale_script is not None:
-            self.generation.message = "2倍アップスケール中 (realesr-animevideov3)"
+            self.generation.set_message("upscale")
             await self.broadcast_state("generation_progress")
             await self._upscale_video(upscale_script, out)
 
@@ -729,7 +729,7 @@ class SceneOrchestrator:
         self.generation.last_error = None
         for n, (source, scene_dir, video_name, slot, prompt) in enumerate(jobs):
             self.generation.progress = 0.05 * n / len(jobs)
-            self.generation.message = f"途中で止まったカットを作り直し中 {n + 1}/{len(jobs)}"
+            self.generation.set_message("repair", index=n + 1, count=len(jobs))
             out = scene_dir / video_name
             tmp = out.with_name(f"{out.stem}.repair{out.suffix}")
             try:
@@ -888,7 +888,7 @@ class SceneOrchestrator:
                 async def make_keyframe(g_idx: int, out: Path, *, keep_loaded: bool) -> None:
                     cut_act = cut_actions[g_idx]
                     self.generation.step = "image"
-                    self.generation.message = f"基準絵 {g_idx + 1}/{n_gen} 生成中 ({cut_act.label})"
+                    self.generation.set_message("image", index=g_idx + 1, count=n_gen, action=cut_act.id)
                     await self.broadcast_state("generation_progress")
                     await self._gen_keyframe(
                         settings,
@@ -902,7 +902,7 @@ class SceneOrchestrator:
                     )
 
                 async def make_video(g_idx: int, keyframe: Path, out: Path, *, keep_loaded: bool) -> None:
-                    self.generation.message = f"動画 {g_idx + 1}/{n_gen} 生成中 ({cut_actions[g_idx].label})"
+                    self.generation.set_message("video", index=g_idx + 1, count=n_gen, action=cut_actions[g_idx].id)
                     await self._gen_video(
                         settings,
                         keyframe=keyframe,
@@ -918,8 +918,7 @@ class SceneOrchestrator:
                     # Stage 4: Audio Gen Worker (YuE2 - 3-minute part BGM, instrumental or English vocal)
                     self.generation.step = "audio"
                     self.generation.progress = audio_from
-                    vocal_label = "英語ボーカル" if settings.vocal_mode == "english_vocal" else "歌なしBGM"
-                    self.generation.message = f"パートBGM生成中 ({vocal_label} / YuE2)"
+                    self.generation.set_message("audio", vocal=settings.vocal_mode)
                     await self.broadcast_state("generation_progress")
 
                     audio_path = scene_dir / "bgm.flac"
@@ -957,7 +956,7 @@ class SceneOrchestrator:
                     # Finalize metadata & promote to Slot B
                     self.generation.step = "finalizing"
                     self.generation.progress = audio_to
-                    self.generation.message = "メタデータ保存・バッファ整理中"
+                    self.generation.set_message("finalizing")
                     await self.broadcast_state("generation_progress")
 
                     actual_duration = await asyncio.to_thread(
@@ -1007,7 +1006,7 @@ class SceneOrchestrator:
                     # replaces it. cut_parts follows the files, so a stop in between leaves the old cut recorded.
                     slot = slots[0]
                     meta = await publish([dict(c) for c in base.cut_parts], audio_from=0.0, audio_to=0.33)
-                    self.generation.message = f"次の曲の準備OK・新しいカットを生成中 ({action.label})"
+                    self.generation.set_message("next_cuts", action=action.id)
                     await self.broadcast_state("scene_ready")
 
                     new_kf = scene_dir / f"new_{_keyframe_name(slot)}"
@@ -1053,7 +1052,7 @@ class SceneOrchestrator:
                         # its first cut is already real; the placeholder slots are replaced first
                         self._pool_ages[slots[0]] = time.time()
                     if n_gen > 1:
-                        self.generation.message = f"シーン再生準備OK・残りのカットを生成中 ({action.label})"
+                        self.generation.set_message("remaining_cuts", action=action.id)
                         await self.broadcast_state("scene_ready")
                     for g_idx in range(1, n_gen):
                         self.generation.progress = after_first + (1.0 - after_first) * (g_idx - 1) / (n_gen - 1)
@@ -1069,10 +1068,8 @@ class SceneOrchestrator:
                 self.generation.step = "idle"
                 self.generation.progress = 1.0
                 self.generation.completed_count += 1
-                self.generation.message = (
-                    f"初回シーン生成完了！再生準備OK ({action.label})"
-                    if promoted_to_current
-                    else f"次シーン準備完了 ({action.label})"
+                self.generation.set_message(
+                    "first_ready" if promoted_to_current else "next_ready", action=action.id
                 )
                 await self.broadcast_state("generation_completed")
 
@@ -1085,5 +1082,5 @@ class SceneOrchestrator:
                 self.generation.is_running = False
                 self.generation.step = "error"
                 self.generation.last_error = str(exc)
-                self.generation.message = f"生成エラー: {exc}"
+                self.generation.set_message("error")
                 await self.broadcast_state("generation_error")

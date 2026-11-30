@@ -378,6 +378,31 @@ def test_fastapi_endpoints(tmp_path: Path) -> None:
         assert pomo.json()["pomodoro"]["phase"] == "work"
 
 
+def test_localized_prompt_labels_and_generation_messages(tmp_path: Path) -> None:
+    storage = _make_storage(tmp_path)
+    state = storage.load_user_state()
+    state.settings.auto_generate_next = False
+    storage.save_user_state(state)
+    app = create_app(storage=storage, auto_trigger_on_startup=False)
+
+    with TestClient(app) as client:
+        labels = client.get("/api/prompt-labels").json()
+        assert labels["pose:writing_notebook"]["en"] == "Writing in a notebook"
+        assert labels["pose:writing_notebook"]["ja"] == ACTIONS_BY_ID["writing_notebook"].label
+        assert all(part["ja"] and part["en"] for part in labels.values())
+
+        generation = app.state.orchestrator.generation
+        generation.set_message("image", index=1, count=3, action="writing_notebook")
+        with client.websocket_connect("/ws") as socket:
+            progress = socket.receive_json()["generation"]
+            assert progress["message_key"] == "image"
+            assert progress["message_params"] == {"index": 1, "count": 3, "action": "writing_notebook"}
+
+        stopped = client.post("/api/generation/cancel").json()["generation"]
+        assert stopped["message_key"] == "cancelled"
+        assert stopped["message_params"] == {}
+
+
 def test_prompt_parts_combinations() -> None:
     import random
 
