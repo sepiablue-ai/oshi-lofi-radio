@@ -142,10 +142,20 @@ ComfyUI の Python は `.venv\Scripts\python.exe`、`python_embeded\python.exe`�
 | `OSHI_GPU_INDEX` | `0` | ComfyUI に渡す `CUDA_VISIBLE_DEVICES` |
 | `OSHI_COMFYUI_OUTPUT_DIR` | `OSHI_COMFY_DIR\ComfyUI\output` | 生成結果を直接移動する ComfyUI の出力フォルダ（なければ API 経由で取得） |
 | `OSHI_REALESRGAN_SCRIPT` | なし | 「realesr-animevideov3（2倍）」アップスケールで使う外部スクリプト（未設定ならアップスケールしません） |
+| `OSHI_APP_HOST` | `127.0.0.1` | アプリが待ち受けるアドレス（`0.0.0.0` で同じLANの別の端末からも開ける） |
 
 `OSHI_COMFY_PORT` や `--comfy-port` で `8195` 以外を使う場合は、`data/user_state.json` の `settings.comfyui_url` も `http://127.0.0.1:<ポート番号>` に合わせてください。起動済みの ComfyUI を使うときも同じです。
 
-`start_oshi_lofi.bat` の起動オプションは `--no-browser`、`--comfy-dir <フォルダ>`、`--comfy-port <番号>`、`--gpu-index <番号>`、`--app-port <番号>`、`--comfy-wait-sec <秒>`。ランチャーは ComfyUI を `--disable-pinned-memory` 付きで起動します。
+`start_oshi_lofi.bat` の起動オプションは `--no-browser`、`--comfy-dir <フォルダ>`、`--comfy-port <番号>`、`--gpu-index <番号>`、`--app-host <アドレス>`、`--app-port <番号>`、`--comfy-wait-sec <秒>`。ランチャーは ComfyUI を `--disable-pinned-memory` 付きで起動します。
+
+### 同じLANの別の端末で見る
+
+`start_oshi_lofi.bat` の代わりに **`start_oshi_lofi_lan.bat`** で起動します（中身は `--app-host 0.0.0.0` を付けて `start_oshi_lofi.bat` を呼ぶだけです）。起動すると黒いウィンドウに `同じLANの別の端末からは: http://192.168.x.x:8000` と出るので、スマホや別のPCのブラウザでそのアドレスを開きます。
+
+- アプリにはログインがありません。同じLANにいる人は誰でも操作でき、電源ボタンでアプリを終了することもできます。家の中など信頼できるネットワークだけで使ってください。
+- ComfyUI は今までどおり `127.0.0.1` のままで、LAN には公開しません。
+- 別の端末から開けないときは、Windows ファイアウォールが Python（`.venv` の元になっている `python.exe`）の受信を許可しているか、ポート 8000 が許可されているかを確認してください。
+- 別の端末でタブを開いている間も「見ている人がいる」とみなして生成を続けます。
 
 ## 主な機能
 

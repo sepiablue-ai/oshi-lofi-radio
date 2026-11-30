@@ -4,6 +4,7 @@ import argparse
 import atexit
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -61,12 +62,34 @@ def _terminate_tree(proc: subprocess.Popen | None, name: str) -> None:
     print(f"[launcher] {name} を停止しました。", flush=True)
 
 
+def _lan_addresses() -> list[str]:
+    """IPv4 address other PCs on the LAN can reach (best effort, no network traffic).
+
+    The default-route interface comes first; the host's other addresses (WSL / Hyper-V virtual
+    adapters such as 172.x) are only a fallback because the LAN usually cannot reach them.
+    """
+    try:
+        # UDP connect sends nothing; it only picks the interface of the default route
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))
+            addr = s.getsockname()[0]
+        if not addr.startswith(("127.", "169.254.", "0.")):
+            return [addr]
+    except OSError:
+        pass
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+    except OSError:
+        return []
+    return sorted({i[4][0] for i in infos if not i[4][0].startswith(("127.", "169.254."))})
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Oshi Lo-Fi Radio + ComfyUI 統合ランチャー")
     parser.add_argument("--comfy-dir", default=DEFAULT_COMFY_DIR)
     parser.add_argument("--comfy-port", type=int, default=int(os.environ.get("OSHI_COMFY_PORT", "8195")))
     parser.add_argument("--gpu-index", default=os.environ.get("OSHI_GPU_INDEX", "0"))
-    parser.add_argument("--app-host", default="127.0.0.1")
+    parser.add_argument("--app-host", default=os.environ.get("OSHI_APP_HOST", "127.0.0.1"))
     parser.add_argument("--app-port", type=int, default=8000)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--comfy-wait-sec", type=int, default=120)
@@ -76,7 +99,10 @@ def main() -> int:
     comfy_python = _find_comfy_python(comfy_dir) if comfy_dir else None
     comfy_main = comfy_dir / "ComfyUI" / "main.py" if comfy_dir else None
     comfy_url = f"http://127.0.0.1:{args.comfy_port}"
-    app_url = f"http://{args.app_host}:{args.app_port}"
+    # 0.0.0.0 / :: listen on every interface but cannot be opened as a URL; this PC uses loopback
+    listen_all = args.app_host in ("0.0.0.0", "::")
+    local_host = "127.0.0.1" if listen_all else args.app_host
+    app_url = f"http://{local_host}:{args.app_port}"
 
     comfy_proc: subprocess.Popen | None = None
     app_proc: subprocess.Popen | None = None
@@ -192,6 +218,12 @@ def main() -> int:
                 return 1
             if _http_ready(f"{app_url}/api/health"):
                 print(f"[launcher] アプリ起動完了: {app_url}", flush=True)
+                if listen_all:
+                    lan = _lan_addresses()
+                    for addr in lan:
+                        print(f"[launcher] 同じLANの別の端末からは: http://{addr}:{args.app_port}", flush=True)
+                    if not lan:
+                        print("[launcher] LAN の IP アドレスを取得できませんでした。ipconfig で確認してください。", flush=True)
                 print("[launcher] 終了するときは、画面右下の電源ボタン（アプリを終了）を押すか、", flush=True)
                 print("[launcher] このウィンドウで Ctrl+C を押してください。", flush=True)
                 if not args.no_browser:

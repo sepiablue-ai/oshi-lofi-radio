@@ -142,10 +142,20 @@ ComfyUI's Python is looked up in `.venv\Scripts\python.exe`, `python_embeded\pyt
 | `OSHI_GPU_INDEX` | `0` | `CUDA_VISIBLE_DEVICES` given to ComfyUI |
 | `OSHI_COMFYUI_OUTPUT_DIR` | `OSHI_COMFY_DIR\ComfyUI\output` | ComfyUI output folder the results are moved from directly (otherwise they are fetched through the API) |
 | `OSHI_REALESRGAN_SCRIPT` | none | External script for the "realesr-animevideov3 (2x)" upscale (no upscaling when unset) |
+| `OSHI_APP_HOST` | `127.0.0.1` | Address the app listens on (`0.0.0.0` lets other devices on the same LAN open it) |
 
 If you use `OSHI_COMFY_PORT` or `--comfy-port` to select a port other than `8195`, also set `settings.comfyui_url` in `data/user_state.json` to `http://127.0.0.1:<port>`. The same applies when reusing a running ComfyUI instance.
 
-`start_oshi_lofi.bat` accepts `--no-browser`, `--comfy-dir <folder>`, `--comfy-port <port>`, `--gpu-index <index>`, `--app-port <port>`, `--comfy-wait-sec <seconds>`. The launcher starts ComfyUI with `--disable-pinned-memory`.
+`start_oshi_lofi.bat` accepts `--no-browser`, `--comfy-dir <folder>`, `--comfy-port <port>`, `--gpu-index <index>`, `--app-host <address>`, `--app-port <port>`, `--comfy-wait-sec <seconds>`. The launcher starts ComfyUI with `--disable-pinned-memory`.
+
+### Watching from another device on the same LAN
+
+Launch with **`start_oshi_lofi_lan.bat`** instead of `start_oshi_lofi.bat` (it only calls `start_oshi_lofi.bat` with `--app-host 0.0.0.0`). The console prints a line with `http://192.168.x.x:8000`; open that address in the browser of your phone or another PC.
+
+- The app has no login. Anyone on the same LAN can operate it, including quitting it with the power button. Use it only on a network you trust, such as your home.
+- ComfyUI stays on `127.0.0.1` and is not exposed to the LAN.
+- If other devices cannot connect, check that Windows Firewall allows inbound connections for Python (the `python.exe` the `.venv` is based on) or for port 8000.
+- A tab open on another device counts as a viewer, so generation keeps running while it is open.
 
 ## Features
 
