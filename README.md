@@ -84,29 +84,16 @@ npm.cmd run build
 cd ..
 ```
 
-### 3. ComfyUI の場所と初回の生成モードを設定する
+### 3. ComfyUI の場所を設定する
 
-リポジトリのルートで `local_settings.example.bat` をコピーします。すでに `local_settings.bat` がある場合は、そのファイルを開きます。
+エクスプローラーで `oshi-lofi-radio` フォルダを開き、`local_settings.example.bat` を同じフォルダにコピーして `local_settings.bat` に名前を変えます。すでに `local_settings.bat` があれば、そのファイルを使います。
 
-```powershell
-if (-not (Test-Path .\local_settings.bat)) {
-    Copy-Item .\local_settings.example.bat .\local_settings.bat
-}
-```
+末尾の `.bat` が表示されていない場合は、エクスプローラーの「ファイル名拡張子」を表示してから名前を変えます。
 
-`local_settings.bat` の `OSHI_COMFY_DIR` に、`ComfyUI` サブフォルダを含むフォルダを指定します。たとえば `C:\ComfyUI_windows_portable\ComfyUI\main.py` がある場合は、次のように設定します。
+`local_settings.bat` をメモ帳で開き、`OSHI_COMFY_DIR` の行を編集して保存します。たとえば `C:\ComfyUI_windows_portable\ComfyUI\main.py` がある場合は、次のように書きます。
 
 ```bat
 set "OSHI_COMFY_DIR=C:\ComfyUI_windows_portable"
-```
-
-初めて起動する前に、同じ PowerShell で次を実行して GPU 生成を選びます。既存の `data/user_state.json` はそのまま使います。すでに別の生成モードを選んでいる場合は、アプリの歯車メニューで「ローカルComfyUI GPU生成」に切り替えます。
-
-```powershell
-if (-not (Test-Path .\data\user_state.json)) {
-    New-Item -ItemType Directory -Path .\data -Force | Out-Null
-    '{"settings":{"execution_mode":"comfyui"}}' | Set-Content -Encoding ascii .\data\user_state.json
-}
 ```
 
 ### 4. 推しキャラの元絵を置く
@@ -116,7 +103,7 @@ if (-not (Test-Path .\data\user_state.json)) {
 ### 5. 起動して最初のシーンを再生する
 
 1. `start_oshi_lofi.bat` をダブルクリックします。ランチャーが ComfyUI とアプリを起動します。指定のポートで ComfyUI が起動済みなら、そのまま使います。
-2. ブラウザで `http://127.0.0.1:8000` が開きます。画面右下の歯車メニューで「生成エンジンモード」が「ローカルComfyUI GPU生成」になっていることを確認します。
+2. ブラウザで `http://127.0.0.1:8000` が開きます。初回は GPU 生成が選ばれます。以前に別のモードを設定した場合は、右下の歯車から「ローカルComfyUI GPU生成」を選びます。
 3. 初回は最初のカットと BGM ができるまで待ち、「再生して作業をはじめる」を押します。保存済みのシーンがある場合は、今の時間帯の最新シーンから続きを作ります。
 
 ## 使い方
@@ -133,7 +120,7 @@ if (-not (Test-Path .\data\user_state.json)) {
 
 ### 設定ドロワー（画面右下の歯車）
 
-推しキャラ元絵、時間帯の指定（自動 / 朝 / 昼 / 夕 / 夜）、生成エンジンモード、動画の解像度、BGM のボーカル（歌なし / 英語ボーカル）、曲の長さ（90 / 180 / 200 / 240 秒、標準 200 秒）とカット数（1〜3、標準 3）、動画アップスケーラ、`command` モードのコマンド、自動先読み生成のオン・オフ、手動での生成開始・停止を変えられます。設定は `data/user_state.json` に保存されます。
+推しキャラ元絵、時間帯の指定（自動 / 朝 / 昼 / 夕 / 夜）、生成エンジンモード、動画の解像度、BGM のボーカル（歌なし / 英語ボーカル）、曲の長さ（90 / 180 / 200 / 240 秒、標準 200 秒）とカット数（1〜3、標準 3）、動画アップスケーラ、自動先読み生成のオン・オフ、手動での生成開始・停止を変えられます。設定は `data/user_state.json` に保存されます。
 
 YuE2 の曲は指定した長さぴったりにはならず、曲ごとにばらつきます（200 秒指定で、およそ 160〜210 秒）。
 
@@ -156,7 +143,7 @@ ComfyUI の Python は `.venv\Scripts\python.exe`、`python_embeded\python.exe`�
 | `OSHI_COMFYUI_OUTPUT_DIR` | `OSHI_COMFY_DIR\ComfyUI\output` | 生成結果を直接移動する ComfyUI の出力フォルダ（なければ API 経由で取得） |
 | `OSHI_REALESRGAN_SCRIPT` | なし | 「realesr-animevideov3（2倍）」アップスケールで使う外部スクリプト（未設定ならアップスケールしません） |
 
-`OSHI_COMFY_PORT` や `--comfy-port` で `8195` 以外を使う場合は、起動前に `data/user_state.json` の `settings.comfyui_url` も `http://127.0.0.1:<ポート番号>` に合わせてください。起動済みの ComfyUI を使うときも同じです。
+`OSHI_COMFY_PORT` や `--comfy-port` で `8195` 以外を使う場合は、`data/user_state.json` の `settings.comfyui_url` も `http://127.0.0.1:<ポート番号>` に合わせてください。起動済みの ComfyUI を使うときも同じです。
 
 `start_oshi_lofi.bat` の起動オプションは `--no-browser`、`--comfy-dir <フォルダ>`、`--comfy-port <番号>`、`--gpu-index <番号>`、`--app-port <番号>`、`--comfy-wait-sec <秒>`。ランチャーは ComfyUI を `--disable-pinned-memory` 付きで起動します。
 
@@ -194,15 +181,6 @@ ComfyUI の Python は `.venv\Scripts\python.exe`、`python_embeded\python.exe`�
 
 生成したシーンは `data/buffer/` に自動では消されずに残ります（「保存済みをランダム」で使うため）。容量が気になるときは、不要なシーンのフォルダを消してください。
 
-## 自前のコマンドで生成する（`command` モード）
-
-設定ドロワー（または `data/user_state.json`）で生成エンジンモードを `command` にし、各ワーカーのコマンドテンプレートを設定します。
-
-利用できるプレースホルダ:
-- **画像 (`image_command`)**: `{prompt}`, `{reference}`, `{output}`, `{width}`, `{height}`, `{time_slot}`, `{action}`
-- **動画 (`video_command`)**: `{first_frame}`, `{last_frame}`, `{prompt}`, `{output}`, `{duration}`, `{fps}`, `{variant}`
-- **BGM (`audio_command`)**: `{prompt}`, `{output}`, `{duration}`, `{time_slot}`（`{output}` は `bgm.flac`）
-
 ## テスト（CPUのみ）
 
 ```powershell
@@ -210,16 +188,6 @@ ComfyUI の Python は `.venv\Scripts\python.exe`、`python_embeded\python.exe`�
 ```
 
 フロントエンドの開発サーバーを使う場合は、`frontend` で `npm.cmd run dev` を実行します。`http://127.0.0.1:5173` で起動し、`/api`, `/media`, `/ws` は `127.0.0.1:8000` へプロキシされます。
-
-## 補足として CPU モックモードを試す
-
-GPU やモデルを用意する前に、ダミーの映像と BGM で画面の動作を確認できます。「[アプリ本体をセットアップする](#2-アプリ本体をセットアップする)」だけ済ませ、リポジトリのルートで次を実行します。
-
-```powershell
-.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
-```
-
-ブラウザで `http://127.0.0.1:8000` を開きます。初回は CPU モックで動きます。以前に GPU 生成を設定した場合は、起動前に `data/user_state.json` の `settings.execution_mode` を `mock` に切り替えてください。終了は PowerShell で **Ctrl+C** を押します。
 
 ## ライセンス
 

@@ -84,29 +84,16 @@ npm.cmd run build
 cd ..
 ```
 
-### 3. Configure the ComfyUI location and GPU mode
+### 3. Set the ComfyUI location
 
-From the repository root, copy `local_settings.example.bat`. If `local_settings.bat` already exists, open that file.
+In File Explorer, open the `oshi-lofi-radio` folder. Make a copy of `local_settings.example.bat` in the same folder and rename the copy to `local_settings.bat`. If `local_settings.bat` already exists, use that file.
 
-```powershell
-if (-not (Test-Path .\local_settings.bat)) {
-    Copy-Item .\local_settings.example.bat .\local_settings.bat
-}
-```
+If you cannot see `.bat` at the end of the filename, turn on **File name extensions** in File Explorer before renaming it.
 
-In `local_settings.bat`, set `OSHI_COMFY_DIR` to the folder containing the `ComfyUI` subfolder. For example, if your entry point is `C:\ComfyUI_windows_portable\ComfyUI\main.py`, use the following setting.
+Open `local_settings.bat` in Notepad, edit the `OSHI_COMFY_DIR` line, and save the file. For example, if your entry point is `C:\ComfyUI_windows_portable\ComfyUI\main.py`, use the following setting.
 
 ```bat
 set "OSHI_COMFY_DIR=C:\ComfyUI_windows_portable"
-```
-
-Before the first launch, run the following in the same PowerShell window to select GPU generation. This keeps any existing `data/user_state.json`. If you previously selected a different generation mode, choose 「ローカルComfyUI GPU生成」 (local ComfyUI GPU generation) in the app's gear menu.
-
-```powershell
-if (-not (Test-Path .\data\user_state.json)) {
-    New-Item -ItemType Directory -Path .\data -Force | Out-Null
-    '{"settings":{"execution_mode":"comfyui"}}' | Set-Content -Encoding ascii .\data\user_state.json
-}
 ```
 
 ### 4. Add your character's reference image
@@ -116,7 +103,7 @@ Put the character image (PNG, JPG, or WebP) for your first generation in `assets
 ### 5. Launch and play the first scene
 
 1. Double-click `start_oshi_lofi.bat`. The launcher starts ComfyUI and the app. If ComfyUI is already running on the configured port, the launcher reuses it.
-2. The browser opens `http://127.0.0.1:8000`. In the gear menu at the bottom right, check that 「生成エンジンモード」 (generation engine mode) is set to 「ローカルComfyUI GPU生成」 (local ComfyUI GPU generation).
+2. The browser opens `http://127.0.0.1:8000`. GPU generation is selected on the first launch. If you previously chose another mode, select 「ローカルComfyUI GPU生成」 (local ComfyUI GPU generation) from the gear menu at the bottom right.
 3. On the first run, wait for the first cut and BGM, then click 「再生して作業をはじめる」 (play and start working). If you have saved scenes, the app resumes from the most recent one for the current time of day.
 
 ## Usage
@@ -133,7 +120,7 @@ While generating, a 「止める」 (Stop) button appears at the top right. It s
 
 ### Settings drawer (gear at the bottom right)
 
-You can change the character image, the time of day (auto / morning / daytime / evening / night), the generation engine mode, the video resolution, BGM vocals (instrumental / English vocals), the song length (90 / 180 / 200 / 240 s, default 200 s) and the number of cuts (1–3, default 3), the video upscaler, the commands for `command` mode, automatic generation ahead on/off, and manual start/stop of generation. Settings are saved in `data/user_state.json`.
+You can change the character image, the time of day (auto / morning / daytime / evening / night), the generation engine mode, the video resolution, BGM vocals (instrumental / English vocals), the song length (90 / 180 / 200 / 240 s, default 200 s) and the number of cuts (1–3, default 3), the video upscaler, automatic generation ahead on/off, and manual start/stop of generation. Settings are saved in `data/user_state.json`.
 
 YuE2 songs do not match the requested length exactly and vary from song to song (roughly 160–210 s for 200 s).
 
@@ -156,7 +143,7 @@ ComfyUI's Python is looked up in `.venv\Scripts\python.exe`, `python_embeded\pyt
 | `OSHI_COMFYUI_OUTPUT_DIR` | `OSHI_COMFY_DIR\ComfyUI\output` | ComfyUI output folder the results are moved from directly (otherwise they are fetched through the API) |
 | `OSHI_REALESRGAN_SCRIPT` | none | External script for the "realesr-animevideov3 (2x)" upscale (no upscaling when unset) |
 
-If you use `OSHI_COMFY_PORT` or `--comfy-port` to select a port other than `8195`, set `settings.comfyui_url` in `data/user_state.json` to `http://127.0.0.1:<port>` before launching. The same applies when reusing a running ComfyUI instance.
+If you use `OSHI_COMFY_PORT` or `--comfy-port` to select a port other than `8195`, also set `settings.comfyui_url` in `data/user_state.json` to `http://127.0.0.1:<port>`. The same applies when reusing a running ComfyUI instance.
 
 `start_oshi_lofi.bat` accepts `--no-browser`, `--comfy-dir <folder>`, `--comfy-port <port>`, `--gpu-index <index>`, `--app-port <port>`, `--comfy-wait-sec <seconds>`. The launcher starts ComfyUI with `--disable-pinned-memory`.
 
@@ -194,15 +181,6 @@ If you use `OSHI_COMFY_PORT` or `--comfy-port` to select a port other than `8195
 
 Generated scenes stay in `data/buffer/` and are never deleted automatically (the random replay mode uses them). Delete the folders of scenes you do not need if disk space runs low.
 
-## Generate with your own commands (`command` mode)
-
-Set the generation engine mode to `command` in the settings drawer (or in `data/user_state.json`) and set a command template for each worker.
-
-Available placeholders:
-- **Image (`image_command`)**: `{prompt}`, `{reference}`, `{output}`, `{width}`, `{height}`, `{time_slot}`, `{action}`
-- **Video (`video_command`)**: `{first_frame}`, `{last_frame}`, `{prompt}`, `{output}`, `{duration}`, `{fps}`, `{variant}`
-- **BGM (`audio_command`)**: `{prompt}`, `{output}`, `{duration}`, `{time_slot}` (`{output}` is `bgm.flac`)
-
 ## Tests (CPU only)
 
 ```powershell
@@ -210,16 +188,6 @@ Available placeholders:
 ```
 
 To use the frontend dev server, run `npm.cmd run dev` in `frontend`. It starts at `http://127.0.0.1:5173` and proxies `/api`, `/media` and `/ws` to `127.0.0.1:8000`.
-
-## Optional: try CPU mock mode
-
-Try the interface with placeholder video and BGM before setting up a GPU or downloading models. Follow only [the app setup step](#2-set-up-the-app), then run this command from the repository root.
-
-```powershell
-.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
-```
-
-Open `http://127.0.0.1:8000` in a browser. On a fresh setup, the app starts in CPU mock mode. If you previously configured GPU generation, set `settings.execution_mode` to `mock` in `data/user_state.json` before starting. To quit, press **Ctrl+C** in PowerShell.
 
 ## License
 

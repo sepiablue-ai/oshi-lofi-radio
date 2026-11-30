@@ -181,6 +181,7 @@ def main() -> int:
         ]
         print(f"[launcher] Oshi Lo-Fi Radio アプリを起動しています ({app_url})...", flush=True)
         app_env = os.environ.copy()
+        app_env["OSHI_EXECUTION_MODE"] = "comfyui"
         # lets the in-app "quit" tell the user whether ComfyUI goes down with the app
         app_env["OSHI_LAUNCHER_STARTED_COMFY"] = "1" if started_comfy_here else "0"
         app_proc = subprocess.Popen(app_cmd, cwd=str(BASE_DIR), env=app_env)

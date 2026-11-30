@@ -260,9 +260,6 @@ export function SideDrawer({
                 <option value="comfyui">ローカルComfyUI GPU生成（P-H3-Image / pi-H3 fl2va / YuE2）</option>
                 <option value="command">外部モデルCLI実行（カスタムコマンド）</option>
               </select>
-              <p className="muted small">
-                ※現在はGPUを使わない安全なCPUモックモードがデフォルトです。GPUが空いたら下のコマンドを設定して切り替えられます。
-              </p>
             </div>
 
             <div className="setting-group">

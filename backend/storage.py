@@ -7,6 +7,7 @@ from pathlib import Path
 from backend.config import (
     BUFFER_DIR,
     CHARACTER_DIR,
+    DEFAULT_EXECUTION_MODE,
     FAVORITES_DIR,
     PRESETS_DIR,
     USER_STATE_PATH,
@@ -43,6 +44,8 @@ class StorageManager:
     def load_user_state(self) -> UserState:
         if not self.user_state_path.exists():
             state = UserState()
+            if DEFAULT_EXECUTION_MODE == "comfyui":
+                state.settings.execution_mode = "comfyui"
             self.save_user_state(state)
             return state
         try:
