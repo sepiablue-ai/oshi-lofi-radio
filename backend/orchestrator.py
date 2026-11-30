@@ -913,11 +913,11 @@ class SceneOrchestrator:
                         upscale=upscale,
                     )
 
-                async def publish(cut_ids: list[dict[str, str]]) -> SceneMeta:
+                async def publish(cut_ids: list[dict[str, str]], *, audio_from: float, audio_to: float) -> SceneMeta:
                     """BGM, then scene_meta.json: from here on the scene can play (Slot A, or Slot B)."""
                     # Stage 4: Audio Gen Worker (YuE2 - 3-minute part BGM, instrumental or English vocal)
                     self.generation.step = "audio"
-                    self.generation.progress = 0.80
+                    self.generation.progress = audio_from
                     vocal_label = "英語ボーカル" if settings.vocal_mode == "english_vocal" else "歌なしBGM"
                     self.generation.message = f"パートBGM生成中 ({vocal_label} / YuE2)"
                     await self.broadcast_state("generation_progress")
@@ -956,7 +956,7 @@ class SceneOrchestrator:
 
                     # Finalize metadata & promote to Slot B
                     self.generation.step = "finalizing"
-                    self.generation.progress = 0.94
+                    self.generation.progress = audio_to
                     self.generation.message = "メタデータ保存・バッファ整理中"
                     await self.broadcast_state("generation_progress")
 
@@ -997,23 +997,25 @@ class SceneOrchestrator:
                     return meta
 
                 promoted_to_current = self.current_scene is None
+                # Progress follows measured time on an RTX 4070 (2026-12-01): keyframe ~18 s, 124-frame video
+                # ~75 s (~95 s with model load), BGM ~60 s. The old split put the last two videos (~2.5 min)
+                # into 94-99 %, so the bar sat at 96 % as if it had hung.
                 if rolling:
                     # BGM first, so the next song never waits for a video: H3 videos are 124 frames since 73 frames
                     # drew flying leaves and specks (2026-12-01), and one cut + BGM no longer fits in a short song.
                     # The scene goes out with the old cut in the new cut's slot; the new cut is made next and
                     # replaces it. cut_parts follows the files, so a stop in between leaves the old cut recorded.
                     slot = slots[0]
-                    self.generation.progress = 0.1
-                    meta = await publish([dict(c) for c in base.cut_parts])
+                    meta = await publish([dict(c) for c in base.cut_parts], audio_from=0.0, audio_to=0.33)
                     self.generation.message = f"次の曲の準備OK・新しいカットを生成中 ({action.label})"
                     await self.broadcast_state("scene_ready")
 
                     new_kf = scene_dir / f"new_{_keyframe_name(slot)}"
                     new_video = scene_dir / f"new_{video_files[slot]}"
                     try:
-                        self.generation.progress = 0.5
+                        self.generation.progress = 0.35
                         await make_keyframe(0, new_kf, keep_loaded=False)
-                        self.generation.progress = 0.6
+                        self.generation.progress = 0.45
                         await make_video(0, new_kf, new_video, keep_loaded=False)
                         # replacing (not writing into) the linked files keeps the base scene's cut intact
                         await asyncio.to_thread(os.replace, new_kf, scene_dir / _keyframe_name(slot))
@@ -1028,11 +1030,15 @@ class SceneOrchestrator:
                     # New room: all keyframes (P-H3-Image stays loaded), the first cut's video, the BGM, then the
                     # scene is published and the remaining videos are swapped in as soon as each is done.
                     keyframe_paths = [scene_dir / _keyframe_name(s) for s in slots]
+                    # 3 cuts: keyframes 0-9 %, first video 9-35 %, BGM 35-60 %, cut 2 60-80 %, cut 3 80-100 %; one cut fills the bar alone
+                    after_first = 0.60 if n_gen > 1 else 1.0
+                    first_video_at = 0.15 * after_first
+                    audio_at = first_video_at + 0.5 * (after_first - first_video_at)
                     for g_idx in range(n_gen):
-                        self.generation.progress = 0.05 + (0.20 * g_idx / n_gen)
+                        self.generation.progress = first_video_at * g_idx / n_gen
                         await make_keyframe(g_idx, keyframe_paths[g_idx], keep_loaded=g_idx < n_gen - 1)
 
-                    self.generation.progress = 0.3
+                    self.generation.progress = first_video_at
                     await make_video(0, keyframe_paths[0], scene_dir / video_files[slots[0]], keep_loaded=False)
                     # the new cut goes on screen right away, replacing the oldest of the three
                     await self._show_new_cut(scene_dir, video_files[slots[0]])
@@ -1042,8 +1048,7 @@ class SceneOrchestrator:
                             shutil.copy2, scene_dir / video_files[slots[0]], scene_dir / video_files[slots[g_idx]]
                         )
 
-                    self.generation.progress = 0.80
-                    await publish(cut_part_ids)
+                    await publish(cut_part_ids, audio_from=audio_at, audio_to=after_first)
                     if promoted_to_current:
                         # its first cut is already real; the placeholder slots are replaced first
                         self._pool_ages[slots[0]] = time.time()
@@ -1051,7 +1056,7 @@ class SceneOrchestrator:
                         self.generation.message = f"シーン再生準備OK・残りのカットを生成中 ({action.label})"
                         await self.broadcast_state("scene_ready")
                     for g_idx in range(1, n_gen):
-                        self.generation.progress = 0.94 + 0.05 * g_idx / n_gen
+                        self.generation.progress = after_first + (1.0 - after_first) * (g_idx - 1) / (n_gen - 1)
                         await make_video(
                             g_idx,
                             keyframe_paths[g_idx],
