@@ -38,12 +38,6 @@
 - image: compact retro wooden turntable spinning a record on a nearby shelf
 - tags: item:vinyl_player
 
-## star_projector
-- label: 星空プロジェクター
-- requires: time:night
-- image: tiny starlight projector casting soft constellation patterns on the wall
-- tags: item:star_projector
-
 ## glass_teapot
 - label: ガラスのティーポット
 - image: clear glass teapot with amber tea and a small teacup on the table
@@ -85,7 +79,7 @@
 - weight: 1.2
 - requires: season:summer
 - excludes: time:night
-- image: tall glass of iced lemon soda with condensation droplets on the table
+- image: tall glass of iced lemon soda on the table
 - tags: item:iced_drink
 
 ## stacked_books

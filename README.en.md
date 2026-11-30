@@ -3,7 +3,7 @@
 [日本語](README.md) | English
 
 Give it one 2D illustration of your favorite character ("oshi") and it keeps generating and playing lo-fi work videos **entirely on your own PC**.
-While one song plays, ComfyUI makes the next song (BGM) and new cuts (keyframe image → 3-second loop video) in the background, and each one goes on screen as soon as it is ready.
+While one song plays, ComfyUI makes the next song (BGM) and new cuts (keyframe image → 5-second loop video) in the background, and each one goes on screen as soon as it is ready.
 
 See [docs/design.en.md](docs/design.en.md) for the design and behavior, and [docs/generation_profile.en.md](docs/generation_profile.en.md) for measured generation times.
 
@@ -46,7 +46,7 @@ Use the links to download the required models and put each file in the specified
 | Keyframe image | [`p-h3-image_int8_convrot.safetensors`](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy/blob/main/diffusion_models/p-h3-image_int8_convrot.safetensors) | `diffusion_models` |
 | | [`p-h3-image_text_encoder_int8_convrot.safetensors`](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy/blob/main/text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors) | `text_encoders` |
 | | [`p-h3-image_vae_int8_convrot.safetensors`](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy/blob/main/vae/p-h3-image_vae_int8_convrot.safetensors) | `vae` |
-| 3-second loop video | [`minimax_h3_fl2va_pruned_int8_convrot.safetensors`](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors) | `diffusion_models` |
+| 5-second loop video | [`minimax_h3_fl2va_pruned_int8_convrot.safetensors`](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors) | `diffusion_models` |
 | | [`pi_h3_2step_adapter.safetensors`](https://huggingface.co/Lakonik/pi-H3/tree/main/pi_h3_2step_adapter) | `loras` |
 | | [`qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors`](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors) | `text_encoders` |
 | | [`minimax_h3_video_vae_int8_convrot.safetensors`](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/vae/minimax_h3_video_vae_int8_convrot.safetensors) | `vae` |
@@ -55,7 +55,7 @@ Use the links to download the required models and put each file in the specified
 
 For the pi-H3 2-step adapter, rename the downloaded `diffusion_pytorch_model.safetensors` to `pi_h3_2step_adapter.safetensors`.
 
-By default videos are 1216×832, 3 seconds (73 frames at 24 fps). Upscaling is off by default.
+By default videos are 1216×832, about 5 seconds (124 frames at 24 fps). Videos are never shorter than 124 frames: at 73 frames, below H3's trained range (about 124-362 frames), leaves and specks of light sometimes drifted through the room. Upscaling is off by default.
 
 ### 2. Set up the app
 
@@ -149,8 +149,8 @@ If you use `OSHI_COMFY_PORT` or `--comfy-port` to select a port other than `8195
 
 ## Features
 
-- **A pool of three cuts**: the screen holds three 3-second loop videos and moves to the next cut every 30 seconds (10 loops) with a 1.5-second crossfade. A newly generated cut replaces the oldest one right away, even in the middle of a song.
-- **Generation ahead, one song at a time**: while a song plays, the next song's BGM (`YuE2`) and one new cut are generated. The BGM fades out over the last 3 seconds of the song and the next song starts. The video pool carries on across songs.
+- **A pool of three cuts**: the screen holds three 5-second loop videos and moves to the next cut every 30 seconds with a 1.5-second crossfade. A newly generated cut replaces the oldest one right away, even in the middle of a song.
+- **Generation ahead, one song at a time**: while a song plays, the next song's BGM (`YuE2`) is made first so the next song is ready, then one new cut (it goes on screen when done). The BGM fades out over the last 3 seconds of the song and the next song starts. The video pool carries on across songs.
 - **Rooms that carry on**: while the time of day and the character stay the same, the "room" (season and weather) is kept and only one new cut is made per song. Once all three cuts have been replaced, or when the time of day or the character changes, three cuts are made for a new room. A new room starts playing as soon as its first video and its BGM are done; the other two cuts are swapped in as they finish.
 - **When generation falls behind**: if the next song is not ready when a song ends, a random saved scene's song plays instead (the video keeps the newest cuts). With no saved scenes, the same song repeats.
 - **Serial subprocess workers**: `gen_image.py` (`P-H3-Image`), `gen_video.py` (`pi-H3 / fl2va`, with the same first and last frame) and `gen_audio.py` (`YuE2`) each run as their own subprocess, one at a time, so they never compete for VRAM.

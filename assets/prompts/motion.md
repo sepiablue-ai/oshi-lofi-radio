@@ -15,7 +15,7 @@
 ## curtain_sway
 - label: カーテンが揺れる
 - weight: 2
-- video: the sheer curtain swaying very slightly in a soft breeze
+- video: the sheer curtain swaying very slightly
 
 ## lamp_glow
 - label: ランプがやさしく灯る

@@ -75,7 +75,7 @@ class AppSettings(BaseModel):
     video_upscale_model: str = "none"
     vocal_mode: VocalMode = "instrumental"
     video_loop_variants: int = Field(default=3, ge=1, le=5)
-    video_duration_sec: float = Field(default=3.0, ge=2.0, le=10.0)
+    video_duration_sec: float = Field(default=5.0, ge=2.0, le=10.0)
     mock_audio_duration_sec: float = Field(default=200.0, ge=8.0, le=300.0)
     crossfade_sec: float = Field(default=1.5, ge=0.5, le=4.0)
     fade_out_lead_sec: float = Field(default=3.0, ge=1.0, le=10.0)

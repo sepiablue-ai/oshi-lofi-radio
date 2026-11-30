@@ -226,6 +226,65 @@ def test_rolling_cuts_replace_one_cut_per_scene(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
+def test_rolling_publishes_bgm_before_the_new_cut(tmp_path: Path) -> None:
+    """A rolling scene is playable once its BGM is done; a failed new cut leaves the old cut, recorded as such."""
+    storage = _make_storage(tmp_path)
+    state = storage.load_user_state()
+    state.settings.execution_mode = "mock"
+    state.settings.video_loop_variants = 3
+    state.settings.video_duration_sec = 2.0
+    state.settings.mock_audio_duration_sec = 8.0
+    state.settings.auto_generate_next = False
+    storage.save_user_state(state)
+    orchestrator = SceneOrchestrator(storage)
+
+    async def _run() -> None:
+        await orchestrator.startup(auto_trigger=False)
+        await orchestrator._run_pipeline(forced_time_slot="evening")
+        base = orchestrator.current_scene
+        base_dir = storage.buffer_dir / base.scene_id
+
+        seen: dict[str, bool] = {}
+        real_gen_video = orchestrator._gen_video
+
+        async def failing_video(*args, **kwargs):
+            # the next song is already there when the new cut's video starts
+            seen["next_scene_ready"] = orchestrator.next_scene is not None
+            raise RuntimeError("video failed")
+
+        orchestrator._gen_video = failing_video
+        await orchestrator._run_pipeline(forced_time_slot="evening")
+        assert seen == {"next_scene_ready": True}
+        scene = orchestrator.next_scene
+        d = storage.buffer_dir / scene.scene_id
+        assert scene.roll_count == 1 and (d / "bgm.flac").exists()
+        assert scene.cut_parts == base.cut_parts
+        assert [(d / v).read_bytes() for v in scene.files.videos] == [
+            (base_dir / v).read_bytes() for v in base.files.videos
+        ]
+        assert not list(d.glob("new_*"))
+
+        # next song: the new cut is made after the BGM and replaces the old one in its slot only
+        orchestrator._gen_video = real_gen_video
+        await orchestrator.advance_scene()
+        await orchestrator._run_pipeline(forced_time_slot="evening")
+        rolled = orchestrator.next_scene
+        rd = storage.buffer_dir / rolled.scene_id
+        slot = scene.roll_count % 3
+        for i in range(3):
+            same = rolled.cut_parts[i] == scene.cut_parts[i] and (rd / rolled.files.videos[i]).read_bytes() == (
+                d / scene.files.videos[i]
+            ).read_bytes()
+            assert same is (i != slot), i
+        # the base scene's files were replaced, not written through the hard links
+        assert [(d / v).read_bytes() for v in scene.files.videos] == [
+            (base_dir / v).read_bytes() for v in base.files.videos
+        ]
+        assert not list(rd.glob("new_*"))
+
+    asyncio.run(_run())
+
+
 def test_stopped_generation_placeholders_are_regenerated(tmp_path: Path) -> None:
     """A new room shut down before its 2nd/3rd videos keeps copies of the 1st; the next start makes them."""
     from backend.orchestrator import _cut_video_prompt, _placeholder_slots
@@ -355,8 +414,6 @@ def test_prompt_parts_combinations() -> None:
         assert 1 <= len(props) <= 2 and len({p.id for p in props}) == len(props)
         prop_tags = {t for p in props for t in p.tags}
         # requires / excludes are honoured
-        if scene["weather"].id == "starry":
-            assert slot == "night"
         if scene["weather"].id == "gentle_snow":
             assert scene["season"].id == "winter"
         if cut["pose"].id == "hugging_plush":

@@ -11,12 +11,6 @@
 - weight: 1.5
 - image: trailing pothos plants hanging near the window
 
-## fairy_lights
-- label: ガーランドライト
-- weight: 1.5
-- image: warm string fairy lights draped along the wall
-- video: fairy lights glowing softly and steadily
-
 ## cork_board
 - label: 写真ボード
 - weight: 1.2

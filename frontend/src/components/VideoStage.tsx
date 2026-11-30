@@ -36,7 +36,7 @@ export function VideoStage({ scene, crossfadeSec, currentTime }: VideoStageProps
     clockSceneRef.current = sceneId;
   });
 
-  // Switch between the 3-second video parts every 30 seconds (10 loops = 30s per part)
+  // Switch between the looping video parts every 30 seconds of the song
   const PART_DURATION_SEC = 30;
   const videoUrls = scene?.video_urls ?? [];
   const totalCuts = Math.max(1, videoUrls.length);

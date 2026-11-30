@@ -14,7 +14,7 @@
 ## light_rain
 - label: 小雨
 - weight: 2
-- image: light rain outside, soft raindrops on the windowpane, muted cozy atmosphere
+- image: light rain outside the window, muted cozy atmosphere
 - tags: rain
 
 ## gentle_snow
@@ -24,9 +24,3 @@
 - image: gentle snow falling outside the window, snow on distant rooftops
 - tags: snow
 
-## starry
-- label: 星空
-- weight: 1.5
-- requires: time:night
-- image: clear starry night sky outside the window
-- tags: clear_sky

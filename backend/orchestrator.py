@@ -535,6 +535,15 @@ class SceneOrchestrator:
             self._pool_ages = [0.0] * (len(scene.video_urls) if scene else 0)
         self.current_scene = scene
 
+    def _update_scene(self, payload: ScenePayload) -> None:
+        """A scene's metadata changed on disk: refresh the copies held in memory (the pool keeps its videos)."""
+        if self._last_generated and self._last_generated.scene_id == payload.scene_id:
+            self._last_generated = payload
+        if self.next_scene and self.next_scene.scene_id == payload.scene_id:
+            self.next_scene = payload
+        if self.current_scene and self.current_scene.scene_id == payload.scene_id:
+            self.current_scene = payload.model_copy(update={"video_urls": list(self.current_scene.video_urls)})
+
     def _push_cut(self, scene_dir: Path, video_name: str) -> int | None:
         """Replace the oldest cut on screen with a freshly generated video; returns the replaced slot.
 
@@ -860,17 +869,12 @@ class SceneOrchestrator:
             self.generation.target_scene_id = scene_id
 
             try:
-                # Generate the N new cuts (1 when rolling, 3 for a new room) in this order:
-                # Stage 1: All N keyframes (single P-H3-Image load -> /free after last)
-                # Stage 2: The first new cut's 3s video (+ optional realesr-animevideov3 2x upscale)
-                # Stage 4: 1 part BGM (3 min, single YuE2 load -> /free), then the scene is published
-                # Stage 5: The remaining videos, each swapped into the published scene as soon as it is done
-                # Each scene folder stays self-contained (buffer pruning, favorites): copy the reused cuts.
+                # Each scene folder stays self-contained (buffer pruning, favorites): link the base scene's cuts.
                 video_files = [f"loop_{i + 1:02d}.mp4" for i in range(variants)]
-                if base_dir is not None:
+                rolling = base_dir is not None
+                if rolling:
+                    # the new cut's slot too: the scene is published with the old cut there (see below)
                     for i in range(variants):
-                        if i in slots:
-                            continue
                         # extra cuts give videos unique names: copy by the name the base scene records
                         for src_name, dst_name in (
                             (base.files.videos[i], video_files[i]),
@@ -879,148 +883,182 @@ class SceneOrchestrator:
                             src = base_dir / src_name
                             if src.exists():
                                 await asyncio.to_thread(_link_or_copy, src, scene_dir / dst_name)
+                upscale = self._upscale_plan(settings)
 
-                # Stage 1: All keyframes consecutively (keep P-H3-Image loaded across cuts)
-                keyframe_paths: list[Path] = []
-                for g_idx, (slot, cut_act, cut_prompts) in enumerate(zip(slots, cut_actions, cut_prompts_list)):
+                async def make_keyframe(g_idx: int, out: Path, *, keep_loaded: bool) -> None:
+                    cut_act = cut_actions[g_idx]
                     self.generation.step = "image"
-                    self.generation.progress = 0.05 + (0.20 * g_idx / n_gen)
                     self.generation.message = f"基準絵 {g_idx + 1}/{n_gen} 生成中 ({cut_act.label})"
                     await self.broadcast_state("generation_progress")
-
-                    cut_kf = scene_dir / _keyframe_name(slot)
                     await self._gen_keyframe(
                         settings,
-                        prompt=cut_prompts.image,
-                        out=cut_kf,
+                        prompt=cut_prompts_list[g_idx].image,
+                        out=out,
                         time_slot=time_slot,
                         action_id=cut_act.id,
                         prop_ids=cut_prop_ids[g_idx],
                         char_path=char_path,
-                        keep_loaded=g_idx < n_gen - 1,
+                        keep_loaded=keep_loaded,
                     )
-                    keyframe_paths.append(cut_kf)
 
-                # Stage 2: only the first new cut's 3s video. The scene is published right after its BGM so that
-                # a new room starts playing early; the remaining cuts follow and are swapped in while it plays.
-                upscale = self._upscale_plan(settings)
-
-                async def make_video(g_idx: int, *, keep_loaded: bool) -> None:
-                    slot, cut_act = slots[g_idx], cut_actions[g_idx]
-                    self.generation.message = f"3秒動画 {g_idx + 1}/{n_gen} 生成中 ({cut_act.label})"
+                async def make_video(g_idx: int, keyframe: Path, out: Path, *, keep_loaded: bool) -> None:
+                    self.generation.message = f"動画 {g_idx + 1}/{n_gen} 生成中 ({cut_actions[g_idx].label})"
                     await self._gen_video(
                         settings,
-                        keyframe=keyframe_paths[g_idx],
+                        keyframe=keyframe,
                         prompt=cut_prompts_list[g_idx].video,
-                        out=scene_dir / video_files[slot],
-                        slot=slot,
+                        out=out,
+                        slot=slots[g_idx],
                         keep_loaded=keep_loaded,
                         upscale=upscale,
                     )
 
-                self.generation.progress = 0.3
-                await make_video(0, keep_loaded=False)
-                # the new cut goes on screen right away, replacing the oldest of the three
-                await self._show_new_cut(scene_dir, video_files[slots[0]])
-                # cuts still to come play the first new cut until they are swapped in
-                for g_idx in range(1, n_gen):
-                    await asyncio.to_thread(
-                        shutil.copy2, scene_dir / video_files[slots[0]], scene_dir / video_files[slots[g_idx]]
+                async def publish(cut_ids: list[dict[str, str]]) -> SceneMeta:
+                    """BGM, then scene_meta.json: from here on the scene can play (Slot A, or Slot B)."""
+                    # Stage 4: Audio Gen Worker (YuE2 - 3-minute part BGM, instrumental or English vocal)
+                    self.generation.step = "audio"
+                    self.generation.progress = 0.80
+                    vocal_label = "英語ボーカル" if settings.vocal_mode == "english_vocal" else "歌なしBGM"
+                    self.generation.message = f"パートBGM生成中 ({vocal_label} / YuE2)"
+                    await self.broadcast_state("generation_progress")
+
+                    audio_path = scene_dir / "bgm.flac"
+                    lyrics_arg = ENGLISH_CHILL_LYRICS.get(time_slot, "") if settings.vocal_mode == "english_vocal" else ""
+                    await self._run_worker(
+                        "backend.workers.gen_audio",
+                        [
+                            "--mode",
+                            settings.execution_mode,
+                            "--prompt",
+                            prompts.audio,
+                            "--output",
+                            str(audio_path),
+                            "--duration",
+                            str(settings.mock_audio_duration_sec),
+                            "--time-slot",
+                            time_slot,
+                            "--vocal-mode",
+                            settings.vocal_mode,
+                            "--lyrics",
+                            lyrics_arg,
+                            "--bpm",
+                            str(bpm),
+                            "--mood",
+                            mood,
+                            "--comfyui-url",
+                            settings.comfyui_url,
+                            "--comfyui-output-dir",
+                            settings.comfyui_output_dir,
+                            "--command-template",
+                            settings.worker_commands.audio_command,
+                        ],
                     )
 
-                # Stage 4: Audio Gen Worker (YuE2 - 3-minute part BGM, instrumental or English vocal)
-                self.generation.step = "audio"
-                self.generation.progress = 0.80
-                vocal_label = "英語ボーカル" if settings.vocal_mode == "english_vocal" else "歌なしBGM"
-                self.generation.message = f"パートBGM生成中 ({vocal_label} / YuE2)"
-                await self.broadcast_state("generation_progress")
+                    # Finalize metadata & promote to Slot B
+                    self.generation.step = "finalizing"
+                    self.generation.progress = 0.94
+                    self.generation.message = "メタデータ保存・バッファ整理中"
+                    await self.broadcast_state("generation_progress")
 
-                audio_path = scene_dir / "bgm.flac"
-                lyrics_arg = ENGLISH_CHILL_LYRICS.get(time_slot, "") if settings.vocal_mode == "english_vocal" else ""
-                await self._run_worker(
-                    "backend.workers.gen_audio",
-                    [
-                        "--mode",
-                        settings.execution_mode,
-                        "--prompt",
-                        prompts.audio,
-                        "--output",
-                        str(audio_path),
-                        "--duration",
-                        str(settings.mock_audio_duration_sec),
-                        "--time-slot",
-                        time_slot,
-                        "--vocal-mode",
-                        settings.vocal_mode,
-                        "--lyrics",
-                        lyrics_arg,
-                        "--bpm",
-                        str(bpm),
-                        "--mood",
-                        mood,
-                        "--comfyui-url",
-                        settings.comfyui_url,
-                        "--comfyui-output-dir",
-                        settings.comfyui_output_dir,
-                        "--command-template",
-                        settings.worker_commands.audio_command,
-                    ],
-                )
+                    actual_duration = await asyncio.to_thread(
+                        probe_audio_duration, audio_path, settings.mock_audio_duration_sec
+                    )
+                    meta = SceneMeta(
+                        scene_id=scene_id,
+                        created_at=now.isoformat(timespec="seconds"),
+                        time_slot=time_slot,
+                        action=action.id,
+                        unlocked_items=prop_ids,
+                        prompts=prompts,
+                        files=SceneFiles(
+                            keyframe="keyframe.png",
+                            videos=video_files,
+                            audio="bgm.flac",
+                        ),
+                        audio_duration_sec=actual_duration,
+                        is_favorite=False,
+                        source="buffer",
+                        action_label=f"{action.label}（{parts_summary}）" if parts_summary else action.label,
+                        time_slot_label=TIME_SLOT_SPECS[time_slot].label,
+                        is_break_scene=action.is_break,
+                        is_rare=action.is_rare,
+                        scene_parts={axis: p.id for axis, p in {**scene_parts, **music_parts}.items()},
+                        cut_parts=cut_ids,
+                        parts_summary=parts_summary,
+                        character=char_name or "",
+                        roll_count=roll_count,
+                    )
+                    payload = self.storage.save_scene_meta(scene_dir, meta)
+                    self._last_generated = payload
+                    if self.current_scene is None:
+                        self._set_current(payload)
+                    else:
+                        self.next_scene = payload
+                    return meta
 
-                # Finalize metadata & promote to Slot B
-                self.generation.step = "finalizing"
-                self.generation.progress = 0.94
-                self.generation.message = "メタデータ保存・バッファ整理中"
-                await self.broadcast_state("generation_progress")
-
-                actual_duration = await asyncio.to_thread(
-                    probe_audio_duration, audio_path, settings.mock_audio_duration_sec
-                )
-                meta = SceneMeta(
-                    scene_id=scene_id,
-                    created_at=now.isoformat(timespec="seconds"),
-                    time_slot=time_slot,
-                    action=action.id,
-                    unlocked_items=prop_ids,
-                    prompts=prompts,
-                    files=SceneFiles(
-                        keyframe="keyframe.png",
-                        videos=video_files,
-                        audio="bgm.flac",
-                    ),
-                    audio_duration_sec=actual_duration,
-                    is_favorite=False,
-                    source="buffer",
-                    action_label=f"{action.label}（{parts_summary}）" if parts_summary else action.label,
-                    time_slot_label=TIME_SLOT_SPECS[time_slot].label,
-                    is_break_scene=action.is_break,
-                    is_rare=action.is_rare,
-                    scene_parts={axis: p.id for axis, p in {**scene_parts, **music_parts}.items()},
-                    cut_parts=cut_part_ids,
-                    parts_summary=parts_summary,
-                    character=char_name or "",
-                    roll_count=roll_count,
-                )
-                payload = self.storage.save_scene_meta(scene_dir, meta)
-                self._last_generated = payload
-                promoted_to_current = False
-                if self.current_scene is None:
-                    self._set_current(payload)
-                    # its first cut is already real; the placeholder slots are replaced first
-                    self._pool_ages[slots[0]] = time.time()
-                    promoted_to_current = True
-                else:
-                    self.next_scene = payload
-
-                if n_gen > 1:
-                    self.generation.message = f"シーン再生準備OK・残りのカットを生成中 ({action.label})"
+                promoted_to_current = self.current_scene is None
+                if rolling:
+                    # BGM first, so the next song never waits for a video: H3 videos are 124 frames since 73 frames
+                    # drew flying leaves and specks (2026-12-01), and one cut + BGM no longer fits in a short song.
+                    # The scene goes out with the old cut in the new cut's slot; the new cut is made next and
+                    # replaces it. cut_parts follows the files, so a stop in between leaves the old cut recorded.
+                    slot = slots[0]
+                    self.generation.progress = 0.1
+                    meta = await publish([dict(c) for c in base.cut_parts])
+                    self.generation.message = f"次の曲の準備OK・新しいカットを生成中 ({action.label})"
                     await self.broadcast_state("scene_ready")
 
-                # Stage 5: remaining cuts of a new room, each shown as soon as it is done
-                for g_idx in range(1, n_gen):
-                    self.generation.progress = 0.94 + 0.05 * g_idx / n_gen
-                    await make_video(g_idx, keep_loaded=g_idx < n_gen - 1)
-                    await self._show_new_cut(scene_dir, video_files[slots[g_idx]])
+                    new_kf = scene_dir / f"new_{_keyframe_name(slot)}"
+                    new_video = scene_dir / f"new_{video_files[slot]}"
+                    try:
+                        self.generation.progress = 0.5
+                        await make_keyframe(0, new_kf, keep_loaded=False)
+                        self.generation.progress = 0.6
+                        await make_video(0, new_kf, new_video, keep_loaded=False)
+                        # replacing (not writing into) the linked files keeps the base scene's cut intact
+                        await asyncio.to_thread(os.replace, new_kf, scene_dir / _keyframe_name(slot))
+                        await asyncio.to_thread(os.replace, new_video, scene_dir / video_files[slot])
+                    finally:
+                        for tmp in (new_kf, new_video):
+                            await asyncio.to_thread(tmp.unlink, missing_ok=True)
+                    meta.cut_parts = cut_part_ids
+                    self._update_scene(self.storage.save_scene_meta(scene_dir, meta))
+                    await self._show_new_cut(scene_dir, video_files[slot])
+                else:
+                    # New room: all keyframes (P-H3-Image stays loaded), the first cut's video, the BGM, then the
+                    # scene is published and the remaining videos are swapped in as soon as each is done.
+                    keyframe_paths = [scene_dir / _keyframe_name(s) for s in slots]
+                    for g_idx in range(n_gen):
+                        self.generation.progress = 0.05 + (0.20 * g_idx / n_gen)
+                        await make_keyframe(g_idx, keyframe_paths[g_idx], keep_loaded=g_idx < n_gen - 1)
+
+                    self.generation.progress = 0.3
+                    await make_video(0, keyframe_paths[0], scene_dir / video_files[slots[0]], keep_loaded=False)
+                    # the new cut goes on screen right away, replacing the oldest of the three
+                    await self._show_new_cut(scene_dir, video_files[slots[0]])
+                    # cuts still to come play the first new cut until they are swapped in
+                    for g_idx in range(1, n_gen):
+                        await asyncio.to_thread(
+                            shutil.copy2, scene_dir / video_files[slots[0]], scene_dir / video_files[slots[g_idx]]
+                        )
+
+                    self.generation.progress = 0.80
+                    await publish(cut_part_ids)
+                    if promoted_to_current:
+                        # its first cut is already real; the placeholder slots are replaced first
+                        self._pool_ages[slots[0]] = time.time()
+                    if n_gen > 1:
+                        self.generation.message = f"シーン再生準備OK・残りのカットを生成中 ({action.label})"
+                        await self.broadcast_state("scene_ready")
+                    for g_idx in range(1, n_gen):
+                        self.generation.progress = 0.94 + 0.05 * g_idx / n_gen
+                        await make_video(
+                            g_idx,
+                            keyframe_paths[g_idx],
+                            scene_dir / video_files[slots[g_idx]],
+                            keep_loaded=g_idx < n_gen - 1,
+                        )
+                        await self._show_new_cut(scene_dir, video_files[slots[g_idx]])
 
                 self.generation.is_running = False
                 self.generation.step = "idle"

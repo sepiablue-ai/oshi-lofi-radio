@@ -52,7 +52,7 @@ To dedicate the GPU (VRAM) to one generation at a time, the **playback frontend*
 * **Launch**: `start_oshi_lofi.bat` → `backend/launcher.py` starts ComfyUI (`--disable-pinned-memory`) and the app, and on exit stops only the ComfyUI it started itself
 * **Models** (through ComfyUI):
   * **Keyframe**: `P-H3-Image` (INT8, edit generation with the character image as reference, generated directly at 1216×832, 8 steps)
-  * **Loop video**: `pi-H3` 2-step (MiniMax H3 `fl2va` + pi-Flow adapter, `BlockSparseAttention`, VAE decode, 73 frames at 24 fps)
+  * **Loop video**: `pi-H3` 2-step (MiniMax H3 `fl2va` + pi-Flow adapter, `BlockSparseAttention`, VAE decode, 124 frames at 24 fps)
   * **BGM**: `YuE2` (INT8, writes an ABC score first and then renders it; instrumental by default, English vocals optional)
 * **Media**: FFmpeg / ffprobe (mock video and audio, reading audio length)
 * **Execution modes**: `mock` (placeholders made on the CPU; default), `comfyui` (real generation), `command` (your own commands)
@@ -65,7 +65,7 @@ To dedicate the GPU (VRAM) to one generation at a time, the **playback frontend*
 With `ref2va` the first and last frames do not match and the loop jumps, so videos are made in two stages.
 
 1. **Keyframe (`P-H3-Image`)**: one keyframe is made from the character image and the scene prompt (time of day, location, props, pose, ...). Both eyes are open (a first frame with closed eyes broke the eyes in the video).
-2. **Loop video (`pi-H3` / `fl2va`)**: a 3-second video is made with the keyframe as **both the first and the last frame**. Since they are identical, the loop has no seam. The video prompt asks for closed lips (no talking) and for the gaze of the first frame to be kept.
+2. **Loop video (`pi-H3` / `fl2va`)**: an about 5-second (124-frame) video is made with the keyframe as **both the first and the last frame**. Since they are identical, the loop has no seam. The video prompt asks for closed lips (no talking) and for the gaze of the first frame to be kept.
 3. **BGM (`YuE2`)**: a chill BGM of about 3 minutes is made from the genre, instruments, rhythm, tempo and major/minor drawn for the song (200 s requested by default; the actual length varies per song, roughly 160–210 s). The BGM is kept as the FLAC file ComfyUI writes.
 
 ### 3.2 Serial execution
@@ -93,11 +93,12 @@ The backend holds the "scene now playing" (`Slot A`) and the "next song's scene"
 
 * When a new cut is ready, it replaces the oldest cut in the pool right away (even mid-song). The browser is notified over WebSocket.
 * When the next song starts, the pool is not reset to that scene's cuts; it keeps the newest cuts.
-* The player loops each 3-second video 10 times (30 s) and then crossfades to the next cut over 1.5 s. A swapped-in cut is shown at once, and the 30-second rotation continues from it.
+* The player loops the video and every 30 seconds crossfades to the next cut over 1.5 s. A swapped-in cut is shown at once, and the 30-second rotation continues from it.
 
 ### 4.2 Changing songs
 * The BGM fades out over the last 3 seconds of the song (`fade_out_lead_sec`) and the next song's scene starts.
-* Once the next song is ready, the GPU waits until the song ends (making extra cuts in that gap made the next song late). When the song changes, generation of the following song starts.
+* For a song that adds one new cut, the BGM is made first and the next song's scene is published (the new cut's slot keeps the previous cut), then the keyframe and video are made and put into the pool. A 124-frame video takes about 96 s, and a cut plus BGM in a row does not fit in a short song. `cut_parts` is rewritten only once the video is done, so a stop in between never mixes up record and video.
+* No other extra cuts are made; the GPU waits until the song ends. When the song changes, generation of the following song starts.
 * With several tabs open, one song end advances only once (the client tells the server which song ended).
 
 ### 4.3 When generation falls behind
@@ -167,7 +168,7 @@ oshi-lofi-radio/
 │   ├── storage.py            # scenes, favorites and state on disk
 │   └── workers/
 │       ├── gen_image.py      # P-H3-Image (keyframes)
-│       ├── gen_video.py      # pi-H3 fl2va (3-second loop videos)
+│       ├── gen_video.py      # pi-H3 fl2va (5-second loop videos)
 │       └── gen_audio.py      # YuE2 (BGM)
 ├── assets/
 │   ├── prompts/              # prompt parts (markdown)
@@ -185,7 +186,7 @@ A scene is one folder, `data/buffer/<scene_id>/`.
 | File | Contents |
 | :--- | :--- |
 | `keyframe.png`, `keyframe_02.png`, `keyframe_03.png` | keyframe of each cut (`keyframe.png` is the scene's poster) |
-| `loop_01.mp4` – `loop_03.mp4` | 3-second loop video of each cut |
+| `loop_01.mp4` – `loop_03.mp4` | Loop video (about 5 s) of each cut |
 | `bgm.flac` | the song's BGM |
 | `scene_meta.json` | scene metadata (written once the first cut and the BGM are done) |
 
@@ -220,7 +221,7 @@ A scene is one folder, `data/buffer/<scene_id>/`.
     "music_backing": "string_section", "music_rhythm": "finger_snaps"
   },
   "cut_parts": [
-    {"location": "study_desk", "decor": "fairy_lights", "prop1": "macarons", "prop2": "warm_desk_lamp",
+    {"location": "study_desk", "decor": "bookshelf", "prop1": "macarons", "prop2": "warm_desk_lamp",
      "pose": "turning_pages", "framing": "over_table", "motion": "hair_sway"},
     {"location": "bed_lap_desk", "decor": "plant_shelf", "prop1": "small_radio",
      "pose": "writing_notebook", "framing": "wide_room", "motion": "hair_sway"},

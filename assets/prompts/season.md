@@ -7,8 +7,8 @@
 
 ## summer
 - label: 夏
-- image: early summer season, fresh green leaves outside the window, a small glass wind chime hanging by the window frame
-- video: the glass wind chime swaying very slightly
+- image: early summer season, fresh green leaves outside the window, a small dark iron wind chime hanging by the window frame
+- video: the iron wind chime swaying very slightly
 - tags: wind_chime
 
 ## autumn

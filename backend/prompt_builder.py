@@ -62,7 +62,7 @@ TIME_SLOT_SPECS: dict[TimeSlot, TimeSlotSpec] = {
     "night": TimeSlotSpec(
         slot="night",
         label="夜 (Night)",
-        image_elements="cozy night room, distant city bokeh lights outside the window",
+        image_elements="cozy night room, quiet dark rooftops under the night sky outside the window",
         lighting="intimate amber lamp light, deep indigo ambient shadows",
         audio_style="late night ambient lofi, soft felt piano, warm synth pad, gentle clean bass, clean studio recording, crisp clear mix, 68 bpm, instrumental",
         audio_mood="quiet intimate late night mood",

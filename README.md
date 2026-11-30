@@ -3,7 +3,7 @@
 日本語 | [English](README.en.md)
 
 自分の推しキャラ（2Dイラスト1枚）を元に、作業用の Lo-Fi 動画を**完全ローカルで生成しながら流し続ける**アプリです。
-曲を流している裏で、次の曲（BGM）と新しいカット（キーフレーム画像 → 3秒ループ動画）を ComfyUI で作り、できたものから画面に入れていきます。
+曲を流している裏で、次の曲（BGM）と新しいカット（キーフレーム画像 → 5秒ループ動画）を ComfyUI で作り、できたものから画面に入れていきます。
 
 設計と動作の詳細は [docs/design.md](docs/design.md)、各段の生成時間の実測は [docs/generation_profile.md](docs/generation_profile.md) にあります。
 
@@ -46,7 +46,7 @@ ComfyUI 本体はコミット `dba377b9`（2026-11-10）で確認しています
 | キーフレーム画像 | [`p-h3-image_int8_convrot.safetensors`](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy/blob/main/diffusion_models/p-h3-image_int8_convrot.safetensors) | `diffusion_models` |
 | | [`p-h3-image_text_encoder_int8_convrot.safetensors`](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy/blob/main/text_encoders/p-h3-image_text_encoder_int8_convrot.safetensors) | `text_encoders` |
 | | [`p-h3-image_vae_int8_convrot.safetensors`](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy/blob/main/vae/p-h3-image_vae_int8_convrot.safetensors) | `vae` |
-| 3秒ループ動画 | [`minimax_h3_fl2va_pruned_int8_convrot.safetensors`](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors) | `diffusion_models` |
+| 5秒ループ動画 | [`minimax_h3_fl2va_pruned_int8_convrot.safetensors`](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors) | `diffusion_models` |
 | | [`pi_h3_2step_adapter.safetensors`](https://huggingface.co/Lakonik/pi-H3/tree/main/pi_h3_2step_adapter) | `loras` |
 | | [`qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors`](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors) | `text_encoders` |
 | | [`minimax_h3_video_vae_int8_convrot.safetensors`](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/vae/minimax_h3_video_vae_int8_convrot.safetensors) | `vae` |
@@ -55,7 +55,7 @@ ComfyUI 本体はコミット `dba377b9`（2026-11-10）で確認しています
 
 pi-H3 の2ステップアダプターは、配布元の `diffusion_pytorch_model.safetensors` を `pi_h3_2step_adapter.safetensors` に変更して置きます。
 
-動画は初期設定では 1216×832・3秒（73フレーム・24fps）で作ります。アップスケールは初期設定ではオフです。
+動画は初期設定では 1216×832・約5秒（124フレーム・24fps）で作ります。H3 の学習範囲（約124〜362フレーム）より短い73フレームでは、部屋の中を葉や光の粒が舞うことがあったため、124フレーム未満にはしません。アップスケールは初期設定ではオフです。
 
 ### 2. アプリ本体をセットアップする
 
@@ -149,8 +149,8 @@ ComfyUI の Python は `.venv\Scripts\python.exe`、`python_embeded\python.exe`�
 
 ## 主な機能
 
-- **3カットの映像プール**: 画面には3秒ループ動画が3カットあり、30秒ごと（10ループ）に1.5秒のクロスフェードで次のカットへ切り替わります。新しいカットができると、いちばん古いカットとすぐに入れ替わります（曲の途中でも入れ替わります）。
-- **曲ごとの先読み生成**: 曲を流している裏で、次の曲のBGM（`YuE2`）と新しいカット1本を作ります。曲の残り3秒でBGMをフェードアウトし、次の曲へ移ります。映像のプールは曲が変わってもそのまま続きます。
+- **3カットの映像プール**: 画面には5秒ループ動画が3カットあり、30秒ごとに1.5秒のクロスフェードで次のカットへ切り替わります。新しいカットができると、いちばん古いカットとすぐに入れ替わります（曲の途中でも入れ替わります）。
+- **曲ごとの先読み生成**: 曲を流している裏で、次の曲のBGM（`YuE2`）を先に作って次の曲を用意し、そのあと新しいカット1本を作ります（できたら画面に入ります）。曲の残り3秒でBGMをフェードアウトし、次の曲へ移ります。映像のプールは曲が変わってもそのまま続きます。
 - **部屋の引き継ぎ**: 同じ時間帯・同じ推しキャラの間は「部屋」（季節・天気）を引き継ぎ、1曲ごとに1カットだけ新しく作ります。3カットを入れ替え終えるか、時間帯・推しキャラが変わると、新しい部屋で3カットを作り直します。新しい部屋は、1カット目の動画とBGMができた時点で再生を始め、残りの2カットはでき次第入れ替わります。
 - **間に合わないとき**: 曲が終わるまでに次の曲ができていなければ、保存済みシーンの曲をランダムに流します（映像は最新のカットのまま）。保存済みのシーンがなければ同じ曲を繰り返します。
 - **直列サブプロセス生成**: `gen_image.py`（`P-H3-Image`）・`gen_video.py`（`pi-H3 / fl2va`、開始＝終了フレーム指定）・`gen_audio.py`（`YuE2`）を独立したサブプロセスとして1つずつ実行し、VRAM の取り合いを避けます。

@@ -379,9 +379,14 @@ def generate_comfyui_fl2va_video(
             tmp_ctx.cleanup()
 
 
+# H3 is trained on about 124-362 frames. 73-frame first = last loops drew leaves and specks drifting through the
+# room in roughly half of the videos; the same keyframe, prompt and seed at 124 frames had none (2026-12-01).
+H3_MIN_FRAMES = 124
+
+
 def _duration_to_h3_frames(duration_sec: float) -> int:
-    """Official MiniMax H3 frame rounding formula: 17k + 5 (e.g. 3.0s -> 73f, 5.0s -> 124f)."""
-    n = max(5, int(round(duration_sec * 24.0)))
+    """Official MiniMax H3 frame rounding formula: 17k + 5 (e.g. 5.0s -> 124f), at least H3_MIN_FRAMES."""
+    n = max(H3_MIN_FRAMES, int(round(duration_sec * 24.0)))
     return n + (5 - (n % 17)) % 17
 
 

@@ -70,6 +70,13 @@ About 27 s faster per part, at the cost of about 19 GiB more RAM.
 - Do not reduce the three cuts per part or the 30-second switching.
 - Videos generated below 832×1216 get broken eyes (rule of thumb). The resolution is not lowered.
 
+## 124 frames and BGM first (2026-12-01)
+
+With 73-frame (3 s) loops, 20-50% of the videos had green leaves or specks of light drifting through the room. Changing the prompt, Sol-Attn, extra_tokens, DWD or the input image did not remove them; with the same keyframe, prompt and seed, `length` 124 (the lower end of H3's trained range) removed them in both videos (the loop seam stays clean).
+A 124f video takes about 96 s (73f: about 66 s), and keyframe + video + BGM in a row does not fit in a short song. So a song that adds one cut makes the BGM first and publishes the next song, then makes the keyframe and video and puts the cut into the pool.
+
+On the real app (night, clean test install): the next song was published 62 s / 99 s after the song started and the songs changed at 176 s / 172 s, both on time. The new cut went in about 20 s after the song changed. A new room (three cuts) still takes about 3 min 51 s to publish, as before, and a short song before it is filled in from saved scenes.
+
 ## Rolling cuts (implemented 2026-11-29)
 
 While the time of day and the character stay the same, the room settings are kept and only one of the three cuts is newly made per song (D,B,C → D,E,C → D,E,F).
