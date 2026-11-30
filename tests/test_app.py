@@ -45,10 +45,10 @@ def test_time_slot_and_prompt_builder() -> None:
     prompts = build_scene_prompts(
         time_slot="night",
         action=ACTIONS_BY_ID["writing_notebook"],
-        character_name="Sayaka",
+        character_name="my_oshi",
         parts={"prop1": cake},
     )
-    assert "Sayaka" not in prompts.image  # the reference file name is never put into the prompt
+    assert "my_oshi" not in prompts.image  # the reference file name is never put into the prompt
     assert "strawberry shortcake" in prompts.image
     assert "first frame matches last frame" in prompts.video
     assert "lofi" in prompts.audio.lower()

@@ -1,0 +1,69 @@
+# Prompt parts
+
+[日本語](README.md) | English
+
+Scene and song prompts are built by drawing one part from each axis file (markdown) in this folder.
+Every part you add multiplies the number of combinations.
+
+| File | Axis | Drawn per |
+|---|---|---|
+| `season.md` | season | room (shared by the 3 cuts) |
+| `weather.md` | weather | room (shared by the 3 cuts) |
+| `location.md` | location (study desk, bed, kotatsu, ...) | cut |
+| `decor.md` | room decor | cut |
+| `props.md` | props | 1–2 per cut |
+| `pose.md` | action / pose | cut |
+| `framing.md` | framing | cut |
+| `motion.md` | small motion in the video | cut |
+| `music_genre.md` | music genre, tempo, major/minor | song |
+| `music_lead.md` | lead instrument | song |
+| `music_backing.md` | backing | song |
+| `music_rhythm.md` | rhythm | song |
+
+The time of day (morning, daytime, evening, night) is decided by the app and combined with these.
+Location, decor and framing are drawn so that they differ from the other cuts on screen. Poses also avoid those of the other cuts.
+Adding or removing parts or changing `weight` only takes editing the markdown (restart the app to apply).
+
+## Format
+
+```markdown
+## part_id (letters, digits and _)
+- label: name shown in the UI
+- weight: how likely it is drawn (default 1)
+- image: text added to the image prompt
+- video: text added to the video prompt
+- audio: text added to the BGM style prompt (music parts)
+- bpm: tempo range (e.g. 70-86; music_genre.md only)
+- tags: tags this part provides (comma separated)
+- requires: tags it needs (it is a candidate only when all are present)
+- excludes: tags it cannot be used with
+- break: true (pose for break scenes; pose.md only)
+- rare: true (rare pose; pose.md only)
+```
+
+Besides a part's `tags`, these tags are added automatically:
+
+- `time:morning` / `time:daytime` / `time:evening` / `time:night`
+- `<axis>:<part_id>` (e.g. `season:winter`, `weather:light_rain`)
+
+Music parts are drawn again for every song, even in the same room, avoiding the previous song's parts. The score (key, chord progression, melody rhythm) is also randomized per song.
+Putting `mood:major` / `mood:minor` in the `tags` of a `music_genre.md` part decides whether the score is in a major or minor key (otherwise the time of day decides).
+
+If a part in `props.md` has `item:<ID>` in its `tags`, motions and poses can use it in `requires` (e.g. `item:ceramic_mug`).
+
+The drawing order is season → weather → (per cut) location → decor → props → pose → framing → motion (music parts separately: genre → lead → backing → rhythm). `requires` only sees tags decided earlier.
+
+Labels and the comments inside the axis files are written in Japanese, since the UI is in Japanese.
+
+## Notes on the video text
+
+- Do not fix the gaze ("keeps looking at the notebook", "does not look at the camera", ...).
+  The image model does not always draw the requested gaze, and a mismatch with the keyframe makes the start and end of the video flicker.
+  Write "as in the first frame" instead, e.g. `keeps the same gaze and pose as in the first frame`.
+- Avoid negative wording (`no ...`, `never ...`) where possible.
+- No large motions. These are loop videos, so use slow, small motions that return to the start.
+- No floating things (leaves, petals, clouds, rain, snow, twinkling stars) and no glittering light. They turn into leaves flying through the room, or dark smudges and sparkling spots in the sky.
+
+## After adding a part
+
+Generate 2–3 videos with combinations that include the new part, and check both the images and the videos.
