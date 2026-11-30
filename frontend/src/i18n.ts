@@ -179,7 +179,8 @@ export function initialLanguage(): Language {
   } catch {
     // The browser may block storage. Language selection still works in this tab.
   }
-  return "en";
+  const preferred = navigator.languages?.[0] ?? navigator.language ?? "";
+  return preferred.toLowerCase().startsWith("ja") ? "ja" : "en";
 }
 
 export function saveLanguage(language: Language) {
