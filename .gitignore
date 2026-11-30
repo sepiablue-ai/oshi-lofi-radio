@@ -1,0 +1,33 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Runtime generated media & temp files
+data/buffer/
+data/favorites/
+data/user_state.json
+assets/presets/
+tmp/
+*.log
+
+# Per-PC settings
+local_settings.bat
+.claude/
+
+# Character reference images (bring your own)
+assets/character/*
+!assets/character/.gitkeep
+
+# TypeScript incremental build info
+*.tsbuildinfo
+
+# Ad-hoc test outputs in the project root
+/*.mp4
+/*.png
+/*.wav

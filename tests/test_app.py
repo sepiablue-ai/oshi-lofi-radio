@@ -1,0 +1,320 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from backend.main import create_app
+from backend.models import SceneFiles, SceneMeta
+from backend.orchestrator import SceneOrchestrator
+from backend.prompt_builder import (
+    ACTIONS_BY_ID,
+    build_scene_prompts,
+    resolve_time_slot,
+    select_action,
+)
+from backend.storage import StorageManager
+
+
+def _make_storage(tmp_path: Path) -> StorageManager:
+    return StorageManager(
+        presets_dir=tmp_path / "assets" / "presets",
+        buffer_dir=tmp_path / "data" / "buffer",
+        favorites_dir=tmp_path / "data" / "favorites",
+        character_dir=tmp_path / "assets" / "character",
+        user_state_path=tmp_path / "data" / "user_state.json",
+    )
+
+
+def test_time_slot_and_prompt_builder() -> None:
+    assert resolve_time_slot(datetime(2026, 11, 29, 7, 0)) == "morning"
+    assert resolve_time_slot(datetime(2026, 11, 29, 13, 0)) == "daytime"
+    assert resolve_time_slot(datetime(2026, 11, 29, 18, 30)) == "evening"
+    assert resolve_time_slot(datetime(2026, 11, 29, 23, 15)) == "night"
+    assert resolve_time_slot(datetime(2026, 11, 29, 2, 0)) == "night"
+    assert resolve_time_slot(datetime(2026, 11, 29, 13, 0), override="evening") == "evening"
+
+    break_action = select_action(prefer_break=True)
+    assert break_action.is_break is True
+
+    from backend.prompt_parts import PARTS
+
+    cake = next(p for p in PARTS["props"] if p.id == "strawberry_shortcake")
+    prompts = build_scene_prompts(
+        time_slot="night",
+        action=ACTIONS_BY_ID["writing_notebook"],
+        character_name="Sayaka",
+        parts={"prop1": cake},
+    )
+    assert "Sayaka" in prompts.image
+    assert "strawberry shortcake" in prompts.image
+    assert "first frame matches last frame" in prompts.video
+    assert "lofi" in prompts.audio.lower()
+
+
+def test_storage_unlock_favorites_and_buffer_prune(tmp_path: Path) -> None:
+    storage = _make_storage(tmp_path)
+
+    state = storage.add_work_seconds(15 * 60)
+    assert state.total_work_seconds == 15 * 60
+
+    # Create 5 dummy buffer scenes and prune to limit=3
+    for idx in range(5):
+        sid = f"20261129_21000{idx}_night_study"
+        sdir = storage.buffer_dir / sid
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "keyframe.png").write_bytes(b"png")
+        (sdir / "loop_01.mp4").write_bytes(b"mp4")
+        (sdir / "bgm.wav").write_bytes(b"wav")
+        meta = SceneMeta(
+            scene_id=sid,
+            created_at=f"2026-11-29T21:00:0{idx}+09:00",
+            time_slot="night",
+            action="writing_notebook",
+            unlocked_items=["warm_desk_lamp"],
+            prompts=build_scene_prompts(
+                time_slot="night",
+                action=ACTIONS_BY_ID["writing_notebook"],
+            ),
+            files=SceneFiles(),
+            audio_duration_sec=30.0,
+            source="buffer",
+        )
+        storage.save_scene_meta(sdir, meta)
+
+    # Copy oldest to favorites before pruning
+    fav = storage.copy_to_favorites("20261129_210000_night_study")
+    assert fav is not None
+    assert fav.is_favorite is True
+
+    removed = storage.prune_buffer(limit=3)
+    assert len(removed) == 2
+    assert len(storage.list_scenes("buffer")) == 3
+    # Favorite remains protected in data/favorites
+    assert len(storage.list_scenes("favorite")) == 1
+
+
+def test_serial_subprocess_pipeline_cpu_mock(tmp_path: Path) -> None:
+    storage = _make_storage(tmp_path)
+    state = storage.load_user_state()
+    state.settings.execution_mode = "mock"
+    state.settings.video_loop_variants = 1
+    state.settings.video_duration_sec = 2.0
+    state.settings.mock_audio_duration_sec = 8.0
+    state.settings.auto_generate_next = False
+    storage.save_user_state(state)
+
+    orchestrator = SceneOrchestrator(storage)
+
+    async def _run() -> None:
+        await orchestrator.startup(auto_trigger=False)
+        # No mock preset on clean start: stays None until first real scene completes
+        assert orchestrator.current_scene is None
+
+        await orchestrator._run_pipeline(prefer_break=True, forced_time_slot="evening")
+        # First completed scene promotes directly to current_scene
+        assert orchestrator.current_scene is not None
+        assert orchestrator.current_scene.time_slot == "evening"
+        assert orchestrator.current_scene.is_break_scene is True
+
+        first_id = orchestrator.current_scene.scene_id
+        scene_dir = storage.buffer_dir / first_id
+        assert (scene_dir / "keyframe.png").exists()
+        assert (scene_dir / "loop_01.mp4").exists()
+        assert (scene_dir / "bgm.wav").exists()
+        assert (scene_dir / "scene_meta.json").exists()
+
+        # Second generated scene lands in next_scene and advances cleanly
+        await orchestrator._run_pipeline(prefer_break=False, forced_time_slot="night")
+        assert orchestrator.next_scene is not None
+        second_id = orchestrator.next_scene.scene_id
+
+        res = await orchestrator.advance_scene()
+        assert res["fallback_used"] is False
+        assert orchestrator.current_scene.scene_id == second_id
+
+    asyncio.run(_run())
+
+
+def test_rolling_cuts_replace_one_cut_per_scene(tmp_path: Path) -> None:
+    storage = _make_storage(tmp_path)
+    state = storage.load_user_state()
+    state.settings.execution_mode = "mock"
+    state.settings.video_loop_variants = 3
+    state.settings.video_duration_sec = 2.0
+    state.settings.mock_audio_duration_sec = 8.0
+    state.settings.auto_generate_next = False
+    storage.save_user_state(state)
+    orchestrator = SceneOrchestrator(storage)
+
+    def files(scene) -> list[bytes]:
+        d = storage.buffer_dir / scene.scene_id
+        return [(d / v).read_bytes() for v in scene.files.videos]
+
+    async def _run() -> None:
+        await orchestrator.startup(auto_trigger=False)
+        await orchestrator._run_pipeline(forced_time_slot="evening")
+        first = orchestrator.current_scene
+        assert first.roll_count == 0 and len(first.files.videos) == 3
+
+        prev = first
+        for expected_slot in (0, 1, 2):
+            await orchestrator._run_pipeline(forced_time_slot="evening")
+            scene = orchestrator.next_scene
+            assert scene.roll_count == prev.roll_count + 1
+            assert scene.scene_parts == first.scene_parts
+            assert len(scene.files.videos) == 3
+            for i in range(3):
+                same = scene.cut_parts[i] == prev.cut_parts[i] and files(scene)[i] == files(prev)[i]
+                assert same is (i != expected_slot), (expected_slot, i)
+            d = storage.buffer_dir / scene.scene_id
+            assert all((d / n).exists() for n in ("keyframe.png", "keyframe_02.png", "keyframe_03.png", "bgm.wav"))
+            await orchestrator.advance_scene()
+            prev = scene
+
+        # Once every cut of the room was replaced, the room changes: all three cuts are generated again
+        await orchestrator._run_pipeline(forced_time_slot="evening")
+        scene = orchestrator.next_scene
+        assert scene.roll_count == 0 and scene.scene_parts != first.scene_parts
+        await orchestrator.advance_scene()
+
+        # A new time slot also changes the room
+        await orchestrator._run_pipeline(forced_time_slot="night")
+        scene = orchestrator.next_scene
+        assert scene.roll_count == 0 and scene.time_slot == "night"
+        await orchestrator.advance_scene()
+
+        # When the next scene is not ready, a random saved scene plays instead of repeating the song
+        playing = orchestrator.current_scene.scene_id
+        res = await orchestrator.advance_scene()
+        assert res["fallback_reason"] == "switched_to_library_scene"
+        assert orchestrator.current_scene.scene_id != playing
+
+    asyncio.run(_run())
+
+
+def test_fastapi_endpoints(tmp_path: Path) -> None:
+    storage = _make_storage(tmp_path)
+    state = storage.load_user_state()
+    state.settings.auto_generate_next = False
+    state.settings.video_loop_variants = 1
+    state.settings.video_duration_sec = 2.0
+    state.settings.mock_audio_duration_sec = 8.0
+    storage.save_user_state(state)
+
+    app = create_app(storage=storage, auto_trigger_on_startup=False)
+    with TestClient(app) as client:
+        assert client.get("/api/health").json() == {"status": "ok"}
+
+        st = client.get("/api/state").json()
+        assert st["current_scene"] is None
+
+        # Generate one real scene via orchestrator so favorite/mode APIs can be exercised
+        asyncio.run(app.state.orchestrator._run_pipeline(forced_time_slot="night"))
+        st2 = client.get("/api/state").json()
+        assert st2["current_scene"] is not None
+        scene_id = st2["current_scene"]["scene_id"]
+
+        # Save favorite & switch to favorites_only mode
+        fav_res = client.post(f"/api/favorites/{scene_id}")
+        assert fav_res.status_code == 200
+        assert fav_res.json()["favorite"]["is_favorite"] is True
+
+        mode_res = client.post("/api/player/mode", json={"mode": "favorites_only"})
+        assert mode_res.status_code == 200
+        assert mode_res.json()["playback_mode"] == "favorites_only"
+
+        # Library mode replays saved scenes without generating
+        lib = client.post("/api/player/mode", json={"mode": "library"})
+        assert lib.status_code == 200 and lib.json()["playback_mode"] == "library"
+        assert app.state.orchestrator.schedule_next_generation() is False
+
+        # Without a browser tab connected, generation does not start even in the generating mode
+        client.post("/api/player/mode", json={"mode": "infinite"})
+        assert app.state.orchestrator.schedule_next_generation() is False
+        client.post("/api/player/mode", json={"mode": "library"})
+
+        # Work heartbeat records work time
+        hb = client.post("/api/work/heartbeat", json={"elapsed_seconds": 300})
+        assert hb.status_code == 200
+        assert hb.json()["user_state"]["total_work_seconds"] == 300
+
+        # Pomodoro state update
+        pomo = client.post("/api/pomodoro/state", json={"phase": "work", "is_running": True})
+        assert pomo.status_code == 200
+        assert pomo.json()["pomodoro"]["phase"] == "work"
+
+
+def test_prompt_parts_combinations() -> None:
+    import random
+
+    from backend.prompt_parts import (
+        ALL_AXES,
+        PARTS,
+        count_combinations,
+        draw_cut_parts,
+        draw_scene_parts,
+        parse_axis_markdown,
+    )
+
+    # Every axis file is present and parses
+    for axis in ALL_AXES:
+        assert PARTS[axis], axis
+    assert count_combinations() > 1_000_000
+
+    # Parser reads ids, lists and flags
+    parsed = parse_axis_markdown(
+        "pose",
+        "## a_b\n- label: A\n- weight: 2.5\n- tags: x, y\n- requires: item:z\n- break: true\n- image: img\n",
+    )
+    assert parsed[0].id == "a_b" and parsed[0].weight == 2.5
+    assert parsed[0].tags == {"x", "y"} and parsed[0].requires == {"item:z"} and parsed[0].is_break
+
+    rng = random.Random(0)
+    seen_images: set[str] = set()
+    for _ in range(300):
+        slot = rng.choice(["morning", "daytime", "evening", "night"])
+        scene, ctx = draw_scene_parts(slot, rng)
+        props = [p for k, p in scene.items() if k.startswith("prop")]
+        assert 1 <= len(props) <= 2 and len({p.id for p in props}) == len(props)
+        prop_tags = {t for p in props for t in p.tags}
+        cut = draw_cut_parts(ctx, rng)
+        # requires / excludes are honoured
+        if scene["weather"].id == "starry":
+            assert slot == "night"
+        if scene["weather"].id == "gentle_snow":
+            assert scene["season"].id == "winter"
+        if cut["pose"].id == "hugging_plush":
+            assert "item:plush_cat" in prop_tags
+        if slot == "night":
+            assert cut["motion"].id not in {"light_shimmer", "dust_motes"}
+        if cut["motion"].id == "steam_rising":
+            assert "item:ceramic_mug" in prop_tags
+        prompts = build_scene_prompts(
+            time_slot=slot, action=ACTIONS_BY_ID[cut["pose"].id], parts={**scene, **cut}
+        )
+        for p in props:
+            assert p.image in prompts.image
+        assert scene["season"].image in prompts.image
+        assert cut["framing"].image in prompts.image
+        assert cut["motion"].video in prompts.video
+        assert "never" not in prompts.video and "not looking" not in prompts.video
+        seen_images.add(prompts.image)
+    assert len(seen_images) > 200
+
+    # Break draws only break poses; the plush pose appears when the plush prop is on the desk
+    from backend.prompt_parts import rebuild_scene_parts
+
+    _, ctx = rebuild_scene_parts("night", {"prop1": "plush_cat"})
+    poses = {draw_cut_parts(ctx, rng, prefer_break=True)["pose"].id for _ in range(200)}
+    assert poses <= {p.id for p in PARTS["pose"] if p.is_break}
+    assert "hugging_plush" in poses
+
+    # The cake no longer appears in every scene
+    cakes = sum(
+        any(p.id == "strawberry_shortcake" for k, p in draw_scene_parts("daytime", rng)[0].items() if k.startswith("prop"))
+        for _ in range(300)
+    )
+    assert cakes < 120

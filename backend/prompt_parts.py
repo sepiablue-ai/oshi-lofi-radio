@@ -1,0 +1,227 @@
+"""Combinatorial prompt parts loaded from assets/prompts/*.md.
+
+Each axis file lists parts as ``## part_id`` sections with ``- key: value`` lines.
+Scene-level axes are drawn once per scene (shared by all cuts); cut-level axes are drawn per cut.
+"""
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable, Mapping, Sequence
+
+PROMPTS_DIR = Path(__file__).resolve().parents[1] / "assets" / "prompts"
+
+SCENE_AXES: tuple[str, ...] = ("season", "weather", "decor")
+CUT_AXES: tuple[str, ...] = ("pose", "framing", "motion")
+PROP_AXIS = "props"  # desk props: 1-2 drawn per scene, stored as prop1, prop2
+PROPS_PER_SCENE: tuple[int, ...] = (1, 2)
+ALL_AXES: tuple[str, ...] = SCENE_AXES + (PROP_AXIS,) + CUT_AXES
+
+
+@dataclass(frozen=True)
+class PromptPart:
+    axis: str
+    id: str
+    label: str
+    image: str = ""
+    video: str = ""
+    weight: float = 1.0
+    tags: frozenset[str] = field(default_factory=frozenset)
+    requires: frozenset[str] = field(default_factory=frozenset)
+    excludes: frozenset[str] = field(default_factory=frozenset)
+    is_break: bool = False
+    is_rare: bool = False
+
+    @property
+    def key(self) -> str:
+        return f"{self.axis}:{self.id}"
+
+    @property
+    def provided_tags(self) -> frozenset[str]:
+        return self.tags | {self.key}
+
+
+def _split_list(value: str) -> frozenset[str]:
+    return frozenset(v.strip() for v in value.split(",") if v.strip())
+
+
+def parse_axis_markdown(axis: str, text: str) -> list[PromptPart]:
+    parts: list[PromptPart] = []
+    current_id: str | None = None
+    fields: dict[str, str] = {}
+
+    def flush() -> None:
+        if current_id is None:
+            return
+        parts.append(
+            PromptPart(
+                axis=axis,
+                id=current_id,
+                label=fields.get("label", current_id),
+                image=fields.get("image", ""),
+                video=fields.get("video", ""),
+                weight=float(fields.get("weight", "1") or 1),
+                tags=_split_list(fields.get("tags", "")),
+                requires=_split_list(fields.get("requires", "")),
+                excludes=_split_list(fields.get("excludes", "")),
+                is_break=fields.get("break", "").lower() == "true",
+                is_rare=fields.get("rare", "").lower() == "true",
+            )
+        )
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("## "):
+            flush()
+            current_id = line[3:].strip()
+            fields = {}
+        elif current_id is not None and line.startswith("- ") and ":" in line:
+            key, value = line[2:].split(":", 1)
+            fields[key.strip().lower()] = value.strip()
+    flush()
+    return parts
+
+
+def load_parts(prompts_dir: Path = PROMPTS_DIR) -> dict[str, list[PromptPart]]:
+    loaded: dict[str, list[PromptPart]] = {}
+    for axis in ALL_AXES:
+        path = prompts_dir / f"{axis}.md"
+        loaded[axis] = parse_axis_markdown(axis, path.read_text(encoding="utf-8")) if path.exists() else []
+    if not loaded["pose"]:
+        raise RuntimeError(f"No pose parts found in {prompts_dir / 'pose.md'}")
+    return loaded
+
+
+PARTS: dict[str, list[PromptPart]] = load_parts()
+
+
+@dataclass
+class DrawContext:
+    """Tags available to ``requires`` and tags blocked by already chosen parts' ``excludes``."""
+
+    tags: set[str] = field(default_factory=set)
+    blocked: set[str] = field(default_factory=set)
+
+    @classmethod
+    def base(cls, time_slot: str) -> "DrawContext":
+        return cls(tags={f"time:{time_slot}"})
+
+    def copy(self) -> "DrawContext":
+        return DrawContext(tags=set(self.tags), blocked=set(self.blocked))
+
+    def allows(self, part: PromptPart) -> bool:
+        if not part.requires <= self.tags:
+            return False
+        if part.excludes & self.tags:
+            return False
+        return not (part.provided_tags & self.blocked)
+
+    def add(self, part: PromptPart) -> None:
+        self.tags |= part.provided_tags
+        self.blocked |= part.excludes
+
+
+def _weighted_choice(cands: Sequence[PromptPart], rng: random.Random) -> PromptPart:
+    return rng.choices(list(cands), weights=[max(p.weight, 0.0001) for p in cands], k=1)[0]
+
+
+def draw_part(
+    axis: str,
+    ctx: DrawContext,
+    rng: random.Random,
+    *,
+    avoid_ids: Iterable[str] = (),
+    only_break: bool = False,
+    parts: Mapping[str, list[PromptPart]] | None = None,
+) -> PromptPart | None:
+    pool = (parts or PARTS).get(axis, [])
+    cands = [p for p in pool if ctx.allows(p)]
+    if only_break:
+        cands = [p for p in cands if p.is_break] or cands
+    avoid = set(avoid_ids)
+    fresh = [p for p in cands if p.id not in avoid]
+    cands = fresh or cands
+    if not cands:
+        return None
+    part = _weighted_choice(cands, rng)
+    ctx.add(part)
+    return part
+
+
+def draw_scene_parts(
+    time_slot: str,
+    rng: random.Random | None = None,
+    *,
+    avoid: Mapping[str, str] | None = None,
+) -> tuple[dict[str, PromptPart], DrawContext]:
+    """Draw the scene-level axes and 1-2 desk props.
+
+    ``avoid`` maps key -> part id to avoid repeating (e.g. the previous room). Props are keyed prop1, prop2.
+    """
+    rng = rng or random.Random()
+    ctx = DrawContext.base(time_slot)
+    chosen: dict[str, PromptPart] = {}
+    for axis in SCENE_AXES:
+        avoid_ids = [avoid[axis]] if avoid and axis in avoid else []
+        part = draw_part(axis, ctx, rng, avoid_ids=avoid_ids)
+        if part:
+            chosen[axis] = part
+    avoid_props = {v for k, v in (avoid or {}).items() if k.startswith("prop")}
+    for i in range(rng.choice(PROPS_PER_SCENE)):
+        taken = {p.id for k, p in chosen.items() if k.startswith("prop")}
+        pool = [p for p in PARTS.get(PROP_AXIS, []) if p.id not in taken]
+        part = draw_part(PROP_AXIS, ctx, rng, avoid_ids=avoid_props, parts={PROP_AXIS: pool})
+        if part:
+            chosen[f"prop{i + 1}"] = part
+    return chosen, ctx
+
+
+def rebuild_scene_parts(
+    time_slot: str,
+    part_ids: Mapping[str, str],
+) -> tuple[dict[str, PromptPart], DrawContext] | None:
+    """Rebuild the scene parts of an earlier scene from its part ids, or None if any part no longer applies."""
+    ctx = DrawContext.base(time_slot)
+    chosen: dict[str, PromptPart] = {}
+    keys = [a for a in SCENE_AXES if a in part_ids] + sorted(k for k in part_ids if k.startswith("prop"))
+    for key in keys:
+        axis = PROP_AXIS if key.startswith("prop") else key
+        part = next((p for p in PARTS.get(axis, []) if p.id == part_ids[key]), None)
+        if part is None or not ctx.allows(part):
+            return None
+        ctx.add(part)
+        chosen[key] = part
+    return chosen, ctx
+
+
+def draw_cut_parts(
+    scene_ctx: DrawContext,
+    rng: random.Random | None = None,
+    *,
+    prefer_break: bool = False,
+    avoid_pose_ids: Iterable[str] = (),
+) -> dict[str, PromptPart]:
+    rng = rng or random.Random()
+    ctx = scene_ctx.copy()
+    chosen: dict[str, PromptPart] = {}
+    for axis in CUT_AXES:
+        part = draw_part(
+            axis,
+            ctx,
+            rng,
+            avoid_ids=avoid_pose_ids if axis == "pose" else (),
+            only_break=prefer_break and axis == "pose",
+        )
+        if part:
+            chosen[axis] = part
+    return chosen
+
+
+def count_combinations(time_slots: int = 4) -> int:
+    """Upper bound of distinct one-cut prompts (ignores requires/excludes filtering)."""
+    total = time_slots
+    for axis in SCENE_AXES + CUT_AXES:
+        total *= max(1, len(PARTS.get(axis, [])))
+    n = len(PARTS.get(PROP_AXIS, []))
+    return total * max(1, n + n * (n - 1) // 2)  # 1 or 2 distinct props
