@@ -3,6 +3,10 @@
 画像プロンプトには入らず、動画プロンプトだけに入ります。
 ループ動画なので、ゆっくり小さく、元に戻る動きだけを書きます。
 
+宙を漂う物・降る物（光の粒、葉っぱ、花びら、雪、雨粒、流れる雲、またたく星）は書きません。
+画面にない葉っぱが部屋中を舞ったり、空に黒いもやが出たりと崩れやすいためです（2026-11-30）。
+季節と天気は基準絵（窓の外の景色）だけで表し、動画では動かしません。
+
 ## hair_sway
 - label: 髪がそよぐ
 - weight: 3
@@ -24,11 +28,6 @@
 - weight: 1.5
 - requires: item:candle
 - video: the small candle flame flickering very gently
-
-## plant_leaves
-- label: 葉っぱがそよぐ
-- weight: 1.5
-- video: leaves of the nearby plants swaying very slightly in a soft breeze
 
 ## tea_steam
 - label: お茶の湯気

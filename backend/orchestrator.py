@@ -696,10 +696,22 @@ class SceneOrchestrator:
                 used_pose_ids = [c.get("pose", "") for c in self._last_generated.cut_parts] if self._last_generated else []
                 roll_count = 0
 
+            # Where she sits, decor, props and framing are drawn per cut and avoid those of the other cuts on
+            # screen, so the three cuts in the pool look different (only season and weather are shared).
+            vary_axes = ("location", "decor", "framing")
+            avoid_cut: dict[str, list[str]] = {
+                axis: [c[axis] for i, c in enumerate(cut_part_ids) if i not in slots and c.get(axis)]
+                for axis in vary_axes
+            }
             cut_parts_list: list[dict[str, PromptPart]] = []
             for slot in slots:
-                cut = draw_cut_parts(scene_ctx, rng, prefer_break=prefer_break, avoid_pose_ids=used_pose_ids)
+                cut = draw_cut_parts(
+                    scene_ctx, rng, prefer_break=prefer_break, avoid_pose_ids=used_pose_ids, avoid=avoid_cut
+                )
                 used_pose_ids.append(cut["pose"].id)
+                for axis in vary_axes:
+                    if axis in cut:
+                        avoid_cut[axis].append(cut[axis].id)
                 cut_parts_list.append(cut)
                 cut_part_ids[slot] = {axis: p.id for axis, p in cut.items()}
             cut_actions = [ACTIONS_BY_ID[c["pose"].id] for c in cut_parts_list]
@@ -734,9 +746,12 @@ class SceneOrchestrator:
             ]
             prompts = cut_prompts_list[0]
             n_gen = len(slots)
-            prop_ids = [p.id for k, p in sorted(scene_parts.items()) if k.startswith("prop")]
+            cut_prop_ids = [[p.id for k, p in sorted(c.items()) if k.startswith("prop")] for c in cut_parts_list]
+            prop_ids = cut_prop_ids[0]
             parts_summary = "・".join(
-                p.label for p in (scene_parts.get("season"), scene_parts.get("weather"), scene_parts.get("decor")) if p
+                p.label
+                for p in (scene_parts.get("season"), scene_parts.get("weather"), cut_parts_list[0].get("location"))
+                if p
             )
 
             self.generation.is_running = True
@@ -779,7 +794,7 @@ class SceneOrchestrator:
                         out=cut_kf,
                         time_slot=time_slot,
                         action_id=cut_act.id,
-                        prop_ids=prop_ids,
+                        prop_ids=cut_prop_ids[g_idx],
                         char_path=char_path,
                         keep_loaded=g_idx < n_gen - 1,
                     )

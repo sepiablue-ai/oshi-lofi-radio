@@ -158,7 +158,7 @@ def test_rolling_cuts_replace_one_cut_per_scene(tmp_path: Path) -> None:
         return [(d / v).read_bytes() for v in scene.files.videos]
 
     def room(scene) -> dict[str, str]:
-        # the room (location, season, ...); the music parts change with every song
+        # the world shared by a room's cuts (season, weather); the music parts change with every song
         return {k: v for k, v in scene.scene_parts.items() if not k.startswith("music_")}
 
     async def _run() -> None:
@@ -173,7 +173,9 @@ def test_rolling_cuts_replace_one_cut_per_scene(tmp_path: Path) -> None:
             scene = orchestrator.next_scene
             assert scene.roll_count == prev.roll_count + 1
             assert room(scene) == room(first)
-            assert room(scene).get("location")  # a location is drawn for every room
+            # each cut has its own place and framing, different from the other cuts on screen
+            assert len({c["location"] for c in scene.cut_parts}) == 3
+            assert len({c["framing"] for c in scene.cut_parts}) == 3
             assert any(k.startswith("music_") for k in scene.scene_parts)  # ... and music for every song
             assert len(scene.files.videos) == 3
             for i in range(3):
@@ -306,10 +308,11 @@ def test_prompt_parts_combinations() -> None:
     for _ in range(300):
         slot = rng.choice(["morning", "daytime", "evening", "night"])
         scene, ctx = draw_scene_parts(slot, rng)
-        props = [p for k, p in scene.items() if k.startswith("prop")]
+        assert set(scene) == {"season", "weather"}  # the world; the rest is drawn per cut
+        cut = draw_cut_parts(ctx, rng)
+        props = [p for k, p in cut.items() if k.startswith("prop")]
         assert 1 <= len(props) <= 2 and len({p.id for p in props}) == len(props)
         prop_tags = {t for p in props for t in p.tags}
-        cut = draw_cut_parts(ctx, rng)
         # requires / excludes are honoured
         if scene["weather"].id == "starry":
             assert slot == "night"
@@ -317,6 +320,10 @@ def test_prompt_parts_combinations() -> None:
             assert scene["season"].id == "winter"
         if cut["pose"].id == "hugging_plush":
             assert "item:plush_cat" in prop_tags
+        if cut["location"].id == "kotatsu" or any(p.id == "mikan" for p in props):
+            assert scene["season"].id == "winter"
+        if cut["location"].id == "reading_nook":
+            assert cut["decor"].id != "bookshelf"
         # sparkle-type motions were removed (they drew glittering spots in the video)
         assert cut["motion"].id not in {"light_shimmer", "dust_motes"}
         if cut["motion"].id == "steam_rising":
@@ -327,32 +334,42 @@ def test_prompt_parts_combinations() -> None:
         for p in props:
             assert p.image in prompts.image
         assert scene["season"].image in prompts.image
+        assert cut["location"].image in prompts.image
         assert cut["framing"].image in prompts.image
         assert cut["motion"].video in prompts.video
         assert "never" not in prompts.video and "not looking" not in prompts.video
-        assert scene["location"].image in prompts.image
+        # nothing floats or falls in the videos (it turned into flying leaves / dark smudges, 2026-11-30)
+        floating = ("petal", "leaves", "snowflake", "clouds drifting", "twinkl", "raindrop", "dust", "shimmer")
+        assert not any(w in prompts.video for w in floating), prompts.video
         # keyframes never ask for closed eyes (closed-eye first frames break the eyes in the video)
         assert "both eyes open" in prompts.image
         assert "half-closed" not in prompts.image and "eyes closed" not in prompts.image
-        if any(p.id in ("mikan",) for p in props) or scene["location"].id == "kotatsu":
-            assert scene["season"].id == "winter"
         seen_images.add(prompts.image)
-    assert len(seen_images) > 250
+    assert len(seen_images) > 280
 
-    # Break draws only break poses; the plush pose appears when the plush prop is on the desk
-    from backend.prompt_parts import rebuild_scene_parts
+    # Cuts avoid the location / framing of the other cuts on screen while other candidates remain
+    _, ctx = draw_scene_parts("daytime", rng)
+    for _ in range(50):
+        cut = draw_cut_parts(ctx, rng, avoid={"location": ["study_desk", "sofa_side_table"], "framing": ["three_quarter"]})
+        assert cut["location"].id not in ("study_desk", "sofa_side_table") and cut["framing"].id != "three_quarter"
 
-    _, ctx = rebuild_scene_parts("night", {"prop1": "plush_cat"})
-    poses = {draw_cut_parts(ctx, rng, prefer_break=True)["pose"].id for _ in range(200)}
-    assert poses <= {p.id for p in PARTS["pose"] if p.is_break}
-    assert "hugging_plush" in poses
+    # Break draws only break poses; the plush pose appears only with the plush prop
+    _, ctx = draw_scene_parts("night", rng)
+    seen_plush = False
+    for _ in range(600):
+        cut = draw_cut_parts(ctx, rng, prefer_break=True)
+        assert cut["pose"].is_break
+        if cut["pose"].id == "hugging_plush":
+            seen_plush = True
+            assert any(p.id == "plush_cat" for k, p in cut.items() if k.startswith("prop"))
+    assert seen_plush
 
     # The cake no longer appears in every scene
     cakes = sum(
-        any(p.id == "strawberry_shortcake" for k, p in draw_scene_parts("daytime", rng)[0].items() if k.startswith("prop"))
+        any(p.id == "strawberry_shortcake" for k, p in draw_cut_parts(draw_scene_parts("daytime", rng)[1], rng).items() if k.startswith("prop"))
         for _ in range(300)
     )
-    assert cakes < 120
+    assert cakes < 60
 
 
 def test_music_parts_vary_per_song() -> None:

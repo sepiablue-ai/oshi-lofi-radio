@@ -107,7 +107,7 @@
 - weight: 1.3
 - break: true
 - image: wearing soft over-ear headphones, hands resting in front of her, calm open eyes with a soft gaze, peaceful closed-mouth smile, lips softly closed
-- video: keeps the same gaze and pose as in the first frame, head swaying very slightly to the music, very slow calm breathing, peaceful closed-mouth smile with lips staying closed
+- video: keeps the same gaze and pose as in the first frame, head swaying very slightly in a slow rhythm, very slow calm breathing, peaceful closed-mouth smile with lips staying closed
 - tags: headphones
 
 ## stretching_arms

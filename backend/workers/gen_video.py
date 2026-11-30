@@ -149,9 +149,13 @@ def generate_comfyui_fl2va_video(
         else client.upload_image(last_frame)
     )
 
+    # She never speaks: without an explicit "lips remain completely closed" and a concrete non-vocal
+    # soundscape, H3 sometimes moved her mouth as if talking (user report 2026-11-30). Wording follows the
+    # official H3 prompt guide (silent on-screen character: "lips remain completely closed").
     h3_prompt = (
-        f"integrated_multimodal_description: [Shot 1] 2D anime illustration, fixed static camera, {prompt}.\n\n"
-        f"overall_soundscape: Quiet peaceful room ambience.\n\n"
+        f"integrated_multimodal_description: [Shot 1] 2D anime illustration, fixed static camera, {prompt}. "
+        f"She stays silent the whole time and her lips remain completely closed.\n\n"
+        f"overall_soundscape: Soft quiet room tone with faint fabric rustles and her calm, quiet breathing.\n\n"
         f"non_diegetic_music: None."
     )
 

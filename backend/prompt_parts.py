@@ -1,7 +1,8 @@
 """Combinatorial prompt parts loaded from assets/prompts/*.md.
 
 Each axis file lists parts as ``## part_id`` sections with ``- key: value`` lines.
-Scene-level axes are drawn once per scene (shared by all cuts); cut-level axes are drawn per cut.
+Scene-level axes (the "world": season, weather) are kept while a room rolls on; everything else, including
+where she sits, the decor and the props, is drawn per cut so the three cuts on screen look different.
 """
 from __future__ import annotations
 
@@ -12,13 +13,14 @@ from typing import Iterable, Mapping, Sequence
 
 PROMPTS_DIR = Path(__file__).resolve().parents[1] / "assets" / "prompts"
 
-SCENE_AXES: tuple[str, ...] = ("location", "season", "weather", "decor")
-CUT_AXES: tuple[str, ...] = ("pose", "framing", "motion")
-PROP_AXIS = "props"  # table props: 1-2 drawn per scene, stored as prop1, prop2
+SCENE_AXES: tuple[str, ...] = ("season", "weather")
+CUT_SETTING_AXES: tuple[str, ...] = ("location", "decor")  # drawn per cut before the props
+CUT_AXES: tuple[str, ...] = ("pose", "framing", "motion")  # drawn per cut after the props
+PROP_AXIS = "props"  # table props: 1-2 drawn per cut, stored as prop1, prop2
 PROPS_PER_SCENE: tuple[int, ...] = (1, 2)
 # Music is drawn per song (not per room): genre, lead instrument, rhythm section
 MUSIC_AXES: tuple[str, ...] = ("music_genre", "music_lead", "music_backing", "music_rhythm")
-ALL_AXES: tuple[str, ...] = SCENE_AXES + (PROP_AXIS,) + CUT_AXES + MUSIC_AXES
+ALL_AXES: tuple[str, ...] = SCENE_AXES + CUT_SETTING_AXES + (PROP_AXIS,) + CUT_AXES + MUSIC_AXES
 
 
 @dataclass(frozen=True)
@@ -161,9 +163,9 @@ def draw_scene_parts(
     *,
     avoid: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, PromptPart], DrawContext]:
-    """Draw the scene-level axes and 1-2 desk props.
+    """Draw the world shared by the cuts of a room (season, weather).
 
-    ``avoid`` maps key -> part id to avoid repeating (e.g. the previous room). Props are keyed prop1, prop2.
+    ``avoid`` maps axis -> part id to avoid repeating (e.g. the previous room).
     """
     rng = rng or random.Random()
     ctx = DrawContext.base(time_slot)
@@ -173,13 +175,6 @@ def draw_scene_parts(
         part = draw_part(axis, ctx, rng, avoid_ids=avoid_ids)
         if part:
             chosen[axis] = part
-    avoid_props = {v for k, v in (avoid or {}).items() if k.startswith("prop")}
-    for i in range(rng.choice(PROPS_PER_SCENE)):
-        taken = {p.id for k, p in chosen.items() if k.startswith("prop")}
-        pool = [p for p in PARTS.get(PROP_AXIS, []) if p.id not in taken]
-        part = draw_part(PROP_AXIS, ctx, rng, avoid_ids=avoid_props, parts={PROP_AXIS: pool})
-        if part:
-            chosen[f"prop{i + 1}"] = part
     return chosen, ctx
 
 
@@ -187,13 +182,15 @@ def rebuild_scene_parts(
     time_slot: str,
     part_ids: Mapping[str, str],
 ) -> tuple[dict[str, PromptPart], DrawContext] | None:
-    """Rebuild the scene parts of an earlier scene from its part ids, or None if any part no longer applies."""
+    """Rebuild the world of an earlier scene from its part ids, or None if any part no longer applies.
+
+    Only the scene axes are rebuilt: older scenes also stored location / decor / props here, which are now
+    drawn per cut.
+    """
     ctx = DrawContext.base(time_slot)
     chosen: dict[str, PromptPart] = {}
-    keys = [a for a in SCENE_AXES if a in part_ids] + sorted(k for k in part_ids if k.startswith("prop"))
-    for key in keys:
-        axis = PROP_AXIS if key.startswith("prop") else key
-        part = next((p for p in PARTS.get(axis, []) if p.id == part_ids[key]), None)
+    for key in (a for a in SCENE_AXES if a in part_ids):
+        part = next((p for p in PARTS.get(key, []) if p.id == part_ids[key]), None)
         if part is None or not ctx.allows(part):
             return None
         ctx.add(part)
@@ -207,18 +204,31 @@ def draw_cut_parts(
     *,
     prefer_break: bool = False,
     avoid_pose_ids: Iterable[str] = (),
+    avoid: Mapping[str, Iterable[str]] | None = None,
 ) -> dict[str, PromptPart]:
+    """Draw one cut: where she sits, decor, 1-2 props (prop1, prop2), pose, framing and motion.
+
+    ``avoid`` maps axis -> part ids used by the other cuts on screen (e.g. their locations and framings), so
+    the cuts in the pool differ; it only narrows the choice while other candidates remain.
+    """
     rng = rng or random.Random()
     ctx = scene_ctx.copy()
+    avoid = avoid or {}
     chosen: dict[str, PromptPart] = {}
+    for axis in CUT_SETTING_AXES:
+        part = draw_part(axis, ctx, rng, avoid_ids=avoid.get(axis, ()))
+        if part:
+            chosen[axis] = part
+    avoid_props = set(avoid.get(PROP_AXIS, ()))
+    for i in range(rng.choice(PROPS_PER_SCENE)):
+        taken = {p.id for k, p in chosen.items() if k.startswith("prop")}
+        pool = [p for p in PARTS.get(PROP_AXIS, []) if p.id not in taken]
+        part = draw_part(PROP_AXIS, ctx, rng, avoid_ids=avoid_props, parts={PROP_AXIS: pool})
+        if part:
+            chosen[f"prop{i + 1}"] = part
     for axis in CUT_AXES:
-        part = draw_part(
-            axis,
-            ctx,
-            rng,
-            avoid_ids=avoid_pose_ids if axis == "pose" else (),
-            only_break=prefer_break and axis == "pose",
-        )
+        avoid_ids = list(avoid_pose_ids) if axis == "pose" else list(avoid.get(axis, ()))
+        part = draw_part(axis, ctx, rng, avoid_ids=avoid_ids, only_break=prefer_break and axis == "pose")
         if part:
             chosen[axis] = part
     return chosen
@@ -260,7 +270,7 @@ def count_music_combinations() -> int:
 def count_combinations(time_slots: int = 4) -> int:
     """Upper bound of distinct one-cut prompts (ignores requires/excludes filtering)."""
     total = time_slots
-    for axis in SCENE_AXES + CUT_AXES:
+    for axis in SCENE_AXES + CUT_SETTING_AXES + CUT_AXES:
         total *= max(1, len(PARTS.get(axis, [])))
     n = len(PARTS.get(PROP_AXIS, []))
     return total * max(1, n + n * (n - 1) // 2)  # 1 or 2 distinct props
