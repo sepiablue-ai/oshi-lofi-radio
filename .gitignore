@@ -26,8 +26,3 @@ assets/character/*
 
 # TypeScript incremental build info
 *.tsbuildinfo
-
-# Ad-hoc test outputs in the project root
-/*.mp4
-/*.png
-/*.wav

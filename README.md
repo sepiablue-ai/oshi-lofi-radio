@@ -3,7 +3,7 @@
 自分の推しキャラ（2Dイラスト1枚）を元に、作業用の Lo-Fi 動画を**完全ローカルで生成しながら無限に流し続ける**アプリです。
 曲を流している裏で次のシーン（キーフレーム画像 → 3秒ループ動画 → BGM）を ComfyUI で作り、曲の区切りでクロスフェードして切り替えます。
 
-設計の詳細は [code_artifact.md](code_artifact.md)、各段の生成時間の実測は [docs/generation_profile.md](docs/generation_profile.md) にあります。
+設計の詳細は [docs/design.md](docs/design.md)、各段の生成時間の実測は [docs/generation_profile.md](docs/generation_profile.md) にあります。
 
 ## 主な機能
 
@@ -17,6 +17,22 @@
   - 25分作業 / 5分休憩のポモドーロタイマー連携（休憩時は休憩モーションを優先生成）
   - 推しキャラ元絵（i2iリファレンス画像）アップロード
 - **CPUモックモード（デフォルト）**: GPU やモデルがなくても、Pillow + FFmpeg + Python合成BGMで全機能の動作確認ができます。
+
+## フォルダ構成
+
+| パス | git 管理 | 内容 |
+|---|---|---|
+| `backend/` | ○ | FastAPI サーバー、生成オーケストレーター、ワーカー（画像・動画・BGM） |
+| `frontend/` | ○ | React + Vite の画面（`node_modules/`・`dist/` は管理外） |
+| `assets/prompts/` | ○ | シーンを組み合わせるプロンプト部品（md） |
+| `assets/character/` | × | 推しキャラの元絵を置く場所（各自で用意） |
+| `docs/` | ○ | 設計書と生成時間の実測記録 |
+| `tests/` | ○ | CPU だけで動くテスト |
+| `start_oshi_lofi.bat` / `local_settings.example.bat` | ○ | 起動バッチと PC ごとの設定の見本 |
+| `local_settings.bat` | × | PC ごとの設定（見本からコピーして作る） |
+| `data/` | × | 生成したシーン、お気に入り、アプリの状態 |
+| `tmp/` | × | 検証用の一時ファイル置き場 |
+| `.venv/` | × | Python の仮想環境 |
 
 ## 動作環境
 
