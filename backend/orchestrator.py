@@ -33,6 +33,8 @@ from backend.prompt_parts import (
     DrawContext,
     PromptPart,
     draw_cut_parts,
+    draw_music_parts,
+    pick_bpm,
     draw_scene_parts,
     rebuild_scene_parts,
 )
@@ -713,12 +715,20 @@ class SceneOrchestrator:
             scene_id = scene_dir.name
             scene_dir.mkdir(parents=True)
 
+            # Music is drawn per song (not per room) and avoids the previous song's genre / instruments
+            prev_parts = self._last_generated.scene_parts if self._last_generated else {}
+            music_parts = draw_music_parts(time_slot, rng, avoid=prev_parts)
+            genre = music_parts.get("music_genre")
+            bpm = pick_bpm(genre, rng)
+            mood = next((t.split(":", 1)[1] for t in (genre.tags if genre else ()) if t.startswith("mood:")), "")
+
             cut_prompts_list = [
                 build_scene_prompts(
                     time_slot=time_slot,
                     action=cut_act,
                     character_name=char_name,
-                    parts={**scene_parts, **cut},
+                    parts={**scene_parts, **cut, **music_parts},
+                    bpm=bpm,
                 )
                 for cut_act, cut in zip(cut_actions, cut_parts_list)
             ]
@@ -828,6 +838,10 @@ class SceneOrchestrator:
                         settings.vocal_mode,
                         "--lyrics",
                         lyrics_arg,
+                        "--bpm",
+                        str(bpm),
+                        "--mood",
+                        mood,
                         "--comfyui-url",
                         settings.comfyui_url,
                         "--comfyui-output-dir",
@@ -865,7 +879,7 @@ class SceneOrchestrator:
                     time_slot_label=TIME_SLOT_SPECS[time_slot].label,
                     is_break_scene=action.is_break,
                     is_rare=action.is_rare,
-                    scene_parts={axis: p.id for axis, p in scene_parts.items()},
+                    scene_parts={axis: p.id for axis, p in {**scene_parts, **music_parts}.items()},
                     cut_parts=cut_part_ids,
                     parts_summary=parts_summary,
                     character=char_name or "",

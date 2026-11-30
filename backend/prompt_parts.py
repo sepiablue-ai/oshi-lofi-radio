@@ -12,11 +12,13 @@ from typing import Iterable, Mapping, Sequence
 
 PROMPTS_DIR = Path(__file__).resolve().parents[1] / "assets" / "prompts"
 
-SCENE_AXES: tuple[str, ...] = ("season", "weather", "decor")
+SCENE_AXES: tuple[str, ...] = ("location", "season", "weather", "decor")
 CUT_AXES: tuple[str, ...] = ("pose", "framing", "motion")
-PROP_AXIS = "props"  # desk props: 1-2 drawn per scene, stored as prop1, prop2
+PROP_AXIS = "props"  # table props: 1-2 drawn per scene, stored as prop1, prop2
 PROPS_PER_SCENE: tuple[int, ...] = (1, 2)
-ALL_AXES: tuple[str, ...] = SCENE_AXES + (PROP_AXIS,) + CUT_AXES
+# Music is drawn per song (not per room): genre, lead instrument, rhythm section
+MUSIC_AXES: tuple[str, ...] = ("music_genre", "music_lead", "music_backing", "music_rhythm")
+ALL_AXES: tuple[str, ...] = SCENE_AXES + (PROP_AXIS,) + CUT_AXES + MUSIC_AXES
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,8 @@ class PromptPart:
     label: str
     image: str = ""
     video: str = ""
+    audio: str = ""
+    bpm: str = ""  # music_genre only: tempo range "70-86"
     weight: float = 1.0
     tags: frozenset[str] = field(default_factory=frozenset)
     requires: frozenset[str] = field(default_factory=frozenset)
@@ -61,6 +65,8 @@ def parse_axis_markdown(axis: str, text: str) -> list[PromptPart]:
                 label=fields.get("label", current_id),
                 image=fields.get("image", ""),
                 video=fields.get("video", ""),
+                audio=fields.get("audio", ""),
+                bpm=fields.get("bpm", ""),
                 weight=float(fields.get("weight", "1") or 1),
                 tags=_split_list(fields.get("tags", "")),
                 requires=_split_list(fields.get("requires", "")),
@@ -216,6 +222,39 @@ def draw_cut_parts(
         if part:
             chosen[axis] = part
     return chosen
+
+
+def draw_music_parts(
+    time_slot: str,
+    rng: random.Random | None = None,
+    *,
+    avoid: Mapping[str, str] | None = None,
+) -> dict[str, PromptPart]:
+    """Draw one part per music axis for a song, avoiding the previous song's parts where possible."""
+    rng = rng or random.Random()
+    ctx = DrawContext.base(time_slot)
+    chosen: dict[str, PromptPart] = {}
+    for axis in MUSIC_AXES:
+        avoid_ids = [avoid[axis]] if avoid and axis in avoid else []
+        part = draw_part(axis, ctx, rng, avoid_ids=avoid_ids)
+        if part:
+            chosen[axis] = part
+    return chosen
+
+
+def pick_bpm(genre: PromptPart | None, rng: random.Random, default: tuple[int, int] = (70, 86)) -> int:
+    lo, hi = default
+    if genre is not None and "-" in genre.bpm:
+        a, b = genre.bpm.split("-", 1)
+        lo, hi = int(a), int(b)
+    return rng.randint(min(lo, hi), max(lo, hi))
+
+
+def count_music_combinations() -> int:
+    total = 1
+    for axis in MUSIC_AXES:
+        total *= max(1, len(PARTS.get(axis, [])))
+    return total
 
 
 def count_combinations(time_slots: int = 4) -> int:

@@ -19,5 +19,5 @@
 
 ## winter
 - label: 冬
-- image: winter season, faint frost at the corners of the window, a soft knit scarf draped over the chair back
+- image: winter season, faint frost at the corners of the window, a soft knit scarf draped nearby
 - tags: cold

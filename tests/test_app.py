@@ -157,6 +157,10 @@ def test_rolling_cuts_replace_one_cut_per_scene(tmp_path: Path) -> None:
         d = storage.buffer_dir / scene.scene_id
         return [(d / v).read_bytes() for v in scene.files.videos]
 
+    def room(scene) -> dict[str, str]:
+        # the room (location, season, ...); the music parts change with every song
+        return {k: v for k, v in scene.scene_parts.items() if not k.startswith("music_")}
+
     async def _run() -> None:
         await orchestrator.startup(auto_trigger=False)
         await orchestrator._run_pipeline(forced_time_slot="evening")
@@ -168,7 +172,9 @@ def test_rolling_cuts_replace_one_cut_per_scene(tmp_path: Path) -> None:
             await orchestrator._run_pipeline(forced_time_slot="evening")
             scene = orchestrator.next_scene
             assert scene.roll_count == prev.roll_count + 1
-            assert scene.scene_parts == first.scene_parts
+            assert room(scene) == room(first)
+            assert room(scene).get("location")  # a location is drawn for every room
+            assert any(k.startswith("music_") for k in scene.scene_parts)  # ... and music for every song
             assert len(scene.files.videos) == 3
             for i in range(3):
                 same = scene.cut_parts[i] == prev.cut_parts[i] and files(scene)[i] == files(prev)[i]
@@ -191,7 +197,7 @@ def test_rolling_cuts_replace_one_cut_per_scene(tmp_path: Path) -> None:
         # Once every cut of the room was replaced, the room changes: all three cuts are generated again
         await orchestrator._run_pipeline(forced_time_slot="evening")
         scene = orchestrator.next_scene
-        assert scene.roll_count == 0 and scene.scene_parts != first.scene_parts
+        assert scene.roll_count == 0 and room(scene) != room(first)
         # Each of the new room's three cuts went on screen as it was made (the whole pool is the new room now);
         # on disk the placeholders were replaced by three different videos
         d = storage.buffer_dir / scene.scene_id
@@ -324,8 +330,14 @@ def test_prompt_parts_combinations() -> None:
         assert cut["framing"].image in prompts.image
         assert cut["motion"].video in prompts.video
         assert "never" not in prompts.video and "not looking" not in prompts.video
+        assert scene["location"].image in prompts.image
+        # keyframes never ask for closed eyes (closed-eye first frames break the eyes in the video)
+        assert "both eyes open" in prompts.image
+        assert "half-closed" not in prompts.image and "eyes closed" not in prompts.image
+        if any(p.id in ("mikan",) for p in props) or scene["location"].id == "kotatsu":
+            assert scene["season"].id == "winter"
         seen_images.add(prompts.image)
-    assert len(seen_images) > 200
+    assert len(seen_images) > 250
 
     # Break draws only break poses; the plush pose appears when the plush prop is on the desk
     from backend.prompt_parts import rebuild_scene_parts
@@ -341,3 +353,47 @@ def test_prompt_parts_combinations() -> None:
         for _ in range(300)
     )
     assert cakes < 120
+
+
+def test_music_parts_vary_per_song() -> None:
+    import random
+
+    from backend.prompt_parts import MUSIC_AXES, count_music_combinations, draw_music_parts, pick_bpm
+    from backend.workers.gen_audio import _build_instrumental_lofi_abc
+
+    assert count_music_combinations() > 1000
+    rng = random.Random(1)
+    banned = ("vinyl", "dusty", "tape", "crackle", "hiss", "vocal", "choir", "singing")
+    styles: set[str] = set()
+    prev: dict[str, str] = {}
+    for _ in range(300):
+        slot = rng.choice(["morning", "daytime", "evening", "night"])
+        music = draw_music_parts(slot, rng, avoid=prev)
+        assert set(music) == set(MUSIC_AXES)
+        genre = music["music_genre"]
+        # consecutive songs never share a genre
+        assert genre.id != prev.get("music_genre")
+        if genre.id == "late_night_jazz":
+            assert slot in ("evening", "night")
+        if genre.id == "sunny_morning":
+            assert slot == "morning"
+        # beatless genres get no drums, the others always get drums
+        assert ("beatless" in genre.tags) == (music["music_rhythm"].id == "beatless_pulse")
+        bpm = pick_bpm(genre, rng)
+        lo, hi = (int(x) for x in genre.bpm.split("-"))
+        assert lo <= bpm <= hi
+        prompts = build_scene_prompts(
+            time_slot=slot, action=ACTIONS_BY_ID["writing_notebook"], parts=music, bpm=bpm
+        )
+        assert f"{bpm} bpm" in prompts.audio and "instrumental" in prompts.audio
+        assert not any(w in prompts.audio.lower() for w in banned), prompts.audio
+        styles.add(prompts.audio)
+        prev = {k: p.id for k, p in music.items()}
+    assert len(styles) > 250
+
+    # Scores differ in key and chords from song to song
+    keys = {
+        next(line for line in _build_instrumental_lofi_abc("daytime", 60, seed).splitlines() if line.startswith("K:"))
+        for seed in range(60)
+    }
+    assert len(keys) >= 8

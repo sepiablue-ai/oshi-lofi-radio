@@ -10,14 +10,24 @@
 ## side_view
 - label: 横から
 - weight: 1.5
-- image: candid side-three-quarter view from beside the desk, medium shot
+- image: candid side-three-quarter view from beside her, medium shot
 
 ## wide_room
 - label: 少し引きで部屋ごと
 - weight: 1.5
-- image: slightly wide shot showing the cozy room around the desk, character seated at the desk in the middle ground
+- image: slightly wide shot showing the cozy room around her, character in the middle ground
 
 ## close_upper
 - label: 少し寄りで
 - weight: 1.5
-- image: closer upper-body shot across the desk, desk props softly framing the foreground
+- image: closer upper-body shot, props on the table softly framing the foreground
+
+## low_angle_window
+- label: 窓を背にして
+- weight: 1
+- image: medium shot with the window behind her, soft backlight around her hair
+
+## over_table
+- label: テーブル越しに
+- weight: 1
+- image: eye-level medium shot across the table in front of her, table items in the foreground

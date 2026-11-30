@@ -17,7 +17,24 @@
 - label: ランプがやさしく灯る
 - weight: 1.5
 - requires: item:warm_desk_lamp
-- video: the desk lamp glowing softly and steadily with warm light
+- video: the lamp glowing softly and steadily with warm light
+
+## candle_flame
+- label: キャンドルの炎がゆれる
+- weight: 1.5
+- requires: item:candle
+- video: the small candle flame flickering very gently
+
+## plant_leaves
+- label: 葉っぱがそよぐ
+- weight: 1.5
+- video: leaves of the nearby plants swaying very slightly in a soft breeze
+
+## tea_steam
+- label: お茶の湯気
+- weight: 1.2
+- requires: item:glass_teapot
+- video: thin steam rising slowly from the teacup
 
 ## steam_rising
 - label: マグの湯気

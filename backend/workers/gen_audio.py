@@ -129,52 +129,96 @@ def generate_mock_lofi_wav(
         wf.writeframes(buf.tobytes())
 
 
-def _build_instrumental_lofi_abc(time_slot: str, duration_sec: float, seed: int) -> str:
-    """Build a vocal-muted (all-rest V: Vocal) ABC score with chill instrumental melody (~target duration)."""
+# Diatonic note names per key (ABC key signature handles the accidentals of melody letters;
+# chord symbols need the real names)
+_MAJOR_KEYS: dict[str, list[str]] = {
+    "C": ["C", "D", "E", "F", "G", "A", "B"],
+    "G": ["G", "A", "B", "C", "D", "E", "F#"],
+    "D": ["D", "E", "F#", "G", "A", "B", "C#"],
+    "F": ["F", "G", "A", "Bb", "C", "D", "E"],
+    "Bb": ["Bb", "C", "D", "Eb", "F", "G", "A"],
+    "Eb": ["Eb", "F", "G", "Ab", "Bb", "C", "D"],
+    "A": ["A", "B", "C#", "D", "E", "F#", "G#"],
+}
+_MINOR_KEYS: dict[str, list[str]] = {
+    "Am": ["A", "B", "C", "D", "E", "F", "G"],
+    "Em": ["E", "F#", "G", "A", "B", "C", "D"],
+    "Dm": ["D", "E", "F", "G", "A", "Bb", "C"],
+    "Bm": ["B", "C#", "D", "E", "F#", "G", "A"],
+    "Gm": ["G", "A", "Bb", "C", "D", "Eb", "F"],
+    "Cm": ["C", "D", "Eb", "F", "G", "Ab", "Bb"],
+    "F#m": ["F#", "G#", "A", "B", "C#", "D", "E"],
+}
+# Progressions as (scale degree 0-6, chord quality)
+_MAJOR_PROGRESSIONS: list[list[tuple[int, str]]] = [
+    [(0, "maj7"), (5, "m7"), (3, "maj7"), (4, "6")],
+    [(1, "m7"), (4, "7"), (0, "maj7"), (5, "m7")],
+    [(3, "maj7"), (2, "m7"), (1, "m7"), (4, "6")],
+    [(0, "maj7"), (3, "maj7"), (2, "m7"), (5, "m7")],
+    [(3, "maj7"), (4, "7"), (2, "m7"), (5, "m7")],
+    [(0, "add9"), (4, ""), (5, "m7"), (3, "maj7")],
+    [(5, "m7"), (3, "maj7"), (0, "maj7"), (4, "")],
+    [(0, "maj7"), (2, "m7"), (3, "maj7"), (4, "sus4")],
+    [(1, "m9"), (4, "13"), (0, "maj9"), (0, "maj9")],
+    [(3, "maj7"), (3, "m6"), (0, "maj7"), (5, "m7")],
+]
+_MINOR_PROGRESSIONS: list[list[tuple[int, str]]] = [
+    [(0, "m7"), (5, "maj7"), (2, "maj7"), (6, "7")],
+    [(0, "m9"), (3, "m7"), (6, "7"), (2, "maj7")],
+    [(5, "maj7"), (4, "m7"), (3, "m7"), (0, "m7")],
+    [(3, "m7"), (4, "m7"), (0, "m7"), (0, "m7")],
+    [(0, "m7"), (3, "m7"), (4, "7"), (0, "m7")],
+    [(0, "m7"), (6, ""), (5, "maj7"), (4, "7")],
+    [(3, "m9"), (6, "7"), (2, "maj7"), (5, "maj7")],
+    [(0, "m7"), (2, "maj7"), (3, "m7"), (5, "maj7")],
+]
+# One bar of melody in sixteenth notes (16 units); n1..n4 are melody notes
+_RHYTHMS: list[str] = [
+    "{n1}4{n2}4{n3}4z4",
+    "z4{n1}4{n2}4{n3}4",
+    "{n1}6{n2}2{n3}4z4",
+    "{n1}8{n2}4z4",
+    "{n1}2{n2}2{n3}4z8",
+    "z2{n1}2{n2}4{n3}8",
+    "{n1}4z4{n2}4{n3}4",
+    "{n1}3{n2}1{n3}4{n4}4z4",
+    "z8{n1}4{n2}4",
+    "{n1}12z4",
+    "{n1}2{n2}2{n3}2{n4}2z8",
+    "z4{n1}2{n2}2{n3}8",
+]
+_MINOR_CHANCE: dict[str, float] = {"morning": 0.2, "daytime": 0.35, "evening": 0.55, "night": 0.6}
+
+
+def _build_instrumental_lofi_abc(
+    time_slot: str,
+    duration_sec: float,
+    seed: int,
+    bpm: int | None = None,
+    mood: str | None = None,
+) -> str:
+    """Build a vocal-muted (all-rest V: Vocal) ABC score with a chill instrumental melody (~target duration).
+
+    Key, progressions, melody notes and rhythms are drawn per song so consecutive songs differ; ``bpm`` and
+    ``mood`` ("major" / "minor") come from the song's drawn music parts.
+    """
     rng = random.Random(seed)
-    slot_presets: dict[str, tuple[int, str, list[list[str]], list[str]]] = {
-        "morning": (
-            80,
-            "C",
-            [
-                ["Cmaj7", "Am7", "Fmaj7", "G6"],
-                ["Dm7", "G7", "Cmaj7", "Am7"],
-            ],
-            ["C", "D", "E", "G", "A", "c", "d", "e"],
-        ),
-        "daytime": (
-            80,
-            "C",
-            [
-                ["Dm7", "G7", "Cmaj7", "Am7"],
-                ["Fmaj7", "Em7", "Dm7", "G6"],
-            ],
-            ["D", "E", "G", "A", "c", "d", "e", "g"],
-        ),
-        "evening": (
-            76,
-            "Am",
-            [
-                ["Am7", "Fmaj7", "Cmaj7", "Em7"],
-                ["Dm7", "Am7", "Fmaj7", "E7"],
-            ],
-            ["A", "B", "c", "d", "e", "g", "a"],
-        ),
-        "night": (
-            72,
-            "Am",
-            [
-                ["Fmaj7", "Em7", "Dm7", "Am7"],
-                ["Am7", "Dm7", "G7", "Cmaj7"],
-            ],
-            ["E", "G", "A", "B", "c", "d", "e"],
-        ),
-    }
-    bpm, key_sig, progressions, scale = slot_presets.get(time_slot, slot_presets["daytime"])
+    bpm = int(bpm or {"morning": 80, "daytime": 80, "evening": 76, "night": 72}.get(time_slot, 78))
+    if mood not in ("major", "minor"):
+        mood = "minor" if rng.random() < _MINOR_CHANCE.get(time_slot, 0.5) else "major"
+    keys = _MINOR_KEYS if mood == "minor" else _MAJOR_KEYS
+    key_sig = rng.choice(list(keys))
+    scale = keys[key_sig]
+    pool = _MINOR_PROGRESSIONS if mood == "minor" else _MAJOR_PROGRESSIONS
+    progressions = [[f"{scale[d]}{q}" for d, q in prog] for prog in rng.sample(pool, k=3)]
+    # pentatonic-ish melody over two octaves (letters only: the key signature adds the accidentals)
+    degrees = [0, 2, 3, 4, 6] if mood == "minor" else [0, 1, 2, 4, 5]
+    melody = [scale[d][0] for d in degrees] + [scale[d][0].lower() for d in degrees]
+    rhythms = rng.sample(_RHYTHMS, k=6)  # this song's rhythmic vocabulary
+
     # 4/4 time: 1 bar = 4 * 60 / bpm seconds
     bar_sec = 240.0 / bpm
     total_bars = max(16, int(round(duration_sec / bar_sec)))
-    # Round to multiple of 4 bars
     total_bars = max(16, (total_bars // 4) * 4)
 
     lines = [
@@ -191,6 +235,7 @@ def _build_instrumental_lofi_abc(time_slot: str, duration_sec: float, seed: int)
     section_names = ["intro", "verse", "chorus", "bridge", "verse", "chorus", "outro"]
     bars_written = 0
     sec_idx = 0
+    motifs: dict[str, list[str]] = {}  # a repeated verse / chorus reuses its melody, like a real song
     while bars_written < total_bars:
         sec_bars = min(8, total_bars - bars_written)
         sec_name = section_names[min(sec_idx, len(section_names) - 1)]
@@ -198,26 +243,25 @@ def _build_instrumental_lofi_abc(time_slot: str, duration_sec: float, seed: int)
             sec_name = "outro"
         lines.append(f"% {sec_name}")
 
-        prog = progressions[sec_idx % len(progressions)]
+        prog = progressions[{"chorus": 1, "bridge": 2}.get(sec_name, 0)]
         vocal_bars: list[str] = []
         ins_bars: list[str] = []
+        repeat = motifs.get(sec_name)
         for b in range(sec_bars):
             chord = prog[b % len(prog)]
             # Vocal track is strictly silent rests across the entire song
             vocal_bars.append(f'"{chord}"z16')
-
-            # Calm, sparse lofi melody for the instrumental track (16 sixteenth-units per bar)
-            if sec_name == "outro" and b == sec_bars - 1:
-                ins_bars.append(f"{scale[0]}8z8")
+            if repeat is not None and b < len(repeat):
+                ins_bars.append(repeat[b])
+            elif sec_name == "outro" and b == sec_bars - 1:
+                ins_bars.append(f"{melody[0]}8z8")
+            elif sec_name == "intro" and b % 2 == 1:
+                ins_bars.append("z16")
             else:
-                n1, n2, n3 = rng.choice(scale), rng.choice(scale), rng.choice(scale)
-                pattern = rng.choice([
-                    f"{n1}4{n2}4{n3}4z4",
-                    f"z4{n1}4{n2}4{n3}4",
-                    f"{n1}6{n2}2{n3}4z4",
-                    f"{n1}8{n2}4z4",
-                ])
-                ins_bars.append(pattern)
+                n = [rng.choice(melody) for _ in range(4)]
+                ins_bars.append(rng.choice(rhythms).format(n1=n[0], n2=n[1], n3=n[2], n4=n[3]))
+        if repeat is None and sec_name in ("verse", "chorus"):
+            motifs[sec_name] = list(ins_bars)
 
         lines.append("V: Vocal")
         lines.append("|".join(vocal_bars) + "|")
@@ -240,6 +284,8 @@ def generate_comfyui_yue2_audio(
     vocal_mode: str = "instrumental",
     lyrics: str = "",
     acoustic_steps: int = 32,
+    bpm: int | None = None,
+    mood: str | None = None,
 ) -> None:
     """Generate chill BGM via native ComfyUI YuE2 INT8 ConvRot + 32-step KSampler (dpm_2 / sgm_uniform / CFG 1.0)."""
     client = ComfyUIClient(base_url=comfyui_url, output_dir=comfyui_output_dir)
@@ -323,7 +369,7 @@ def generate_comfyui_yue2_audio(
         }
         abc_input: str | list = ["2", 0]
     else:
-        abc_input = _build_instrumental_lofi_abc(time_slot, duration_sec, run_seed)
+        abc_input = _build_instrumental_lofi_abc(time_slot, duration_sec, run_seed, bpm=bpm, mood=mood)
 
     graph["3"] = {
         "class_type": "YuE2GenerateMusic",
@@ -383,6 +429,8 @@ def main() -> None:
     parser.add_argument("--time-slot", default="night")
     parser.add_argument("--vocal-mode", choices=["instrumental", "english_vocal"], default="instrumental")
     parser.add_argument("--lyrics", default="")
+    parser.add_argument("--bpm", type=int, default=0)
+    parser.add_argument("--mood", choices=["", "major", "minor"], default="")
     parser.add_argument("--comfyui-url", default="http://127.0.0.1:8195")
     parser.add_argument("--comfyui-output-dir", default="")
     parser.add_argument("--command-template", default="")
@@ -402,6 +450,8 @@ def main() -> None:
                 comfyui_output_dir=comfy_out,
                 vocal_mode=args.vocal_mode,
                 lyrics=args.lyrics,
+                bpm=args.bpm or None,
+                mood=args.mood or None,
             )
         elif args.mode == "command":
             ensure_parent(output_path)

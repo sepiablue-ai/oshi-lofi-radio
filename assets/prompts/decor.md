@@ -2,8 +2,9 @@
 
 ## bookshelf
 - label: 本棚
-- weight: 2
-- image: wooden bookshelf with colorful book spines behind the desk
+- weight: 1.5
+- excludes: place:nook
+- image: wooden bookshelf with colorful book spines in the background
 
 ## hanging_plants
 - label: 吊り下げグリーン
@@ -18,15 +19,40 @@
 
 ## cork_board
 - label: 写真ボード
-- weight: 1.5
+- weight: 1.2
 - image: cork board on the wall with pinned postcards, photos and memo notes
 
-## floor_cushion
-- label: ラグとクッション
+## pastel_rug
+- label: ふわふわのラグ
 - weight: 1
-- image: fluffy pastel rug and round floor cushion near the desk
+- image: fluffy pastel rug on the floor
 
 ## art_prints
 - label: アートポスター
 - weight: 1
 - image: framed minimalist art prints on the wall
+
+## woven_tapestry
+- label: タペストリー
+- weight: 1
+- image: soft woven tapestry with a simple botanical pattern on the wall
+
+## paper_lantern
+- label: 和紙のランタン
+- weight: 0.9
+- image: round white paper lantern hanging from the ceiling with a soft glow
+
+## plant_shelf
+- label: 観葉植物の棚
+- weight: 1.2
+- image: a ladder shelf full of small potted plants
+
+## wall_clock
+- label: 木の壁掛け時計
+- weight: 0.8
+- image: simple round wooden wall clock
+
+## curtains_floral
+- label: 花柄のカーテン
+- weight: 1
+- image: light floral-patterned curtains tied at the sides of the window

@@ -15,7 +15,9 @@ class TimeSlotSpec:
     label: str
     image_elements: str
     lighting: str
-    audio_style: str
+    audio_style: str  # used when no music parts are given (legacy / tests)
+    audio_mood: str  # time-of-day mood words added to the drawn music parts
+    minor_chance: float  # chance of a minor-key score when the genre does not decide
 
 
 @dataclass(frozen=True)
@@ -33,30 +35,38 @@ TIME_SLOT_SPECS: dict[TimeSlot, TimeSlotSpec] = {
     "morning": TimeSlotSpec(
         slot="morning",
         label="朝 (Morning)",
-        image_elements="early morning atmosphere, bright airy room with sheer curtains, wooden study desk",
+        image_elements="early morning atmosphere, bright airy room with sheer curtains",
         lighting="warm golden morning rim light, soft pastel highlights",
         audio_style="lofi hiphop, refreshing morning acoustic guitar, soft Rhodes piano, warm clean bass, clean studio recording, crisp clear mix, 76 bpm, instrumental",
+        audio_mood="fresh hopeful morning mood",
+        minor_chance=0.2,
     ),
     "daytime": TimeSlotSpec(
         slot="daytime",
         label="昼 (Daytime)",
-        image_elements="daytime atmosphere, lush indoor potted plants, tidy study desk by the window",
+        image_elements="daytime atmosphere, bright tidy room",
         lighting="crisp natural daylight, balanced soft shadows",
         audio_style="jazzy chillhop beat, mellow grand piano chords, warm upright bass, gentle brush drums, clean studio recording, crisp clear mix, 80 bpm, instrumental",
+        audio_mood="calm focused daytime mood",
+        minor_chance=0.35,
     ),
     "evening": TimeSlotSpec(
         slot="evening",
         label="夕 (Evening)",
-        image_elements="evening atmosphere, long warm shadows across desk, twilight outside the window",
+        image_elements="evening atmosphere, long warm shadows across the room, twilight outside the window",
         lighting="nostalgic golden hour orange backlight, rich warm tones",
         audio_style="chill lofi beat, warm electric piano chords, mellow jazz guitar, smooth soft drums, clean studio recording, crisp clear mix, 72 bpm, instrumental",
+        audio_mood="nostalgic warm sunset mood",
+        minor_chance=0.55,
     ),
     "night": TimeSlotSpec(
         slot="night",
         label="夜 (Night)",
         image_elements="cozy night room, distant city bokeh lights outside the window",
-        lighting="intimate amber desk lamp light, deep indigo ambient shadows",
+        lighting="intimate amber lamp light, deep indigo ambient shadows",
         audio_style="late night ambient lofi, soft felt piano, warm synth pad, gentle clean bass, clean studio recording, crisp clear mix, 68 bpm, instrumental",
+        audio_mood="quiet intimate late night mood",
+        minor_chance=0.6,
     ),
 }
 
@@ -178,6 +188,7 @@ def build_scene_prompts(
     action: ActionSpec,
     character_name: str | None = None,
     parts: Mapping[str, PromptPart] | None = None,
+    bpm: int | None = None,
 ) -> PromptSet:
     """Build image/video/audio prompts.
 
@@ -201,10 +212,13 @@ def build_scene_prompts(
         return part.video if part else ""
 
     framing = image_of("framing") or "candid three-quarter view"
+    # where she sits (location.md); poses only say what she does "in front of her"
+    location = image_of("location") or "sitting at a wooden study desk by the window"
     items_clause = f"desk props: {', '.join(item_phrases)}" if item_phrases else ""
     image_prompt = _join(
         subject,
         framing,
+        location,
         action.image_pose,
         slot_spec.image_elements,
         image_of("season"),
@@ -231,7 +245,18 @@ def build_scene_prompts(
         "first frame matches last frame seamlessly",
         f"gentle ambient lighting ({slot_spec.slot})",
     )
-    audio_mood = "extra cozy relaxing break vibe, " if action.is_break else ""
-    audio_prompt = f"{audio_mood}{slot_spec.audio_style}"
+    break_mood = "extra cozy relaxing break vibe, " if action.is_break else ""
+    music = [parts[a].audio for a in ("music_genre", "music_lead", "music_backing", "music_rhythm") if a in parts]
+    if music:
+        audio_prompt = _join(
+            break_mood + music[0],
+            *music[1:],
+            slot_spec.audio_mood,
+            "clean studio recording, crisp clear mix",
+            f"{bpm} bpm" if bpm else "",
+            "instrumental",
+        )
+    else:
+        audio_prompt = f"{break_mood}{slot_spec.audio_style}"
 
     return PromptSet(image=image_prompt, video=video_prompt, audio=audio_prompt)
