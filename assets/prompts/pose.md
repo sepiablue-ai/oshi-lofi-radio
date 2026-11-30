@@ -69,7 +69,7 @@
 - label: ヘッドホンで音楽に浸る
 - weight: 1.4
 - break: true
-- image: sitting relaxed at study desk wearing soft over-ear headphones, hands resting on the desk, eyes gently half-closed, peaceful closed-mouth smile, lips softly closed
+- image: sitting relaxed at study desk wearing soft over-ear headphones, hands resting on the desk, calm open eyes with a soft gaze, peaceful closed-mouth smile, lips softly closed
 - video: keeps the same gaze and pose as in the first frame, head swaying very slightly to the music, very slow calm breathing, peaceful closed-mouth smile with lips staying closed
 - tags: desk, headphones
 

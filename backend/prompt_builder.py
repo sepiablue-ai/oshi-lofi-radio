@@ -188,11 +188,9 @@ def build_scene_prompts(
     slot_spec = TIME_SLOT_SPECS[time_slot]
     # desk props drawn per scene from assets/prompts/props.md (keys prop1, prop2)
     item_phrases = [p.image for k, p in sorted(parts.items()) if k.startswith("prop") and p.image]
-    subject = (
-        f"2D anime illustration preserving the exact character design of {character_name}"
-        if character_name
-        else "2D anime girl preserving the exact reference character design"
-    )
+    # ``character_name`` is the reference file's stem (e.g. "00018-1672620955"): meaningless to the model,
+    # so it is not put into the prompt. The parameter stays for callers.
+    subject = "2D anime girl preserving the exact reference character design"
 
     def image_of(axis: str) -> str:
         part = parts.get(axis)
@@ -214,7 +212,9 @@ def build_scene_prompts(
         image_of("decor"),
         items_clause,
         slot_spec.lighting,
-        "lofi study stream framing, closed-mouth smile",
+        # eyes must be open in the keyframe: a closed-eye first frame turns into broken eyes when the video
+        # model opens them (user report 2026-11-30)
+        "lofi study stream framing, closed-mouth smile, both eyes open",
         "high detail anime lineart, cohesive painterly background",
     )
     # Do not force a gaze direction here: the image model does not always follow the pose's gaze,

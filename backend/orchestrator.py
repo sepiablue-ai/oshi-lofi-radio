@@ -18,6 +18,7 @@ from fastapi import WebSocket
 
 from backend.config import BASE_DIR, REALESRGAN_VIDEO_SCRIPT
 from backend.models import (
+    AppSettings,
     AppStateResponse,
     GenerationStatus,
     PlaybackMode,
@@ -335,7 +336,8 @@ class SceneOrchestrator:
                 fallback_used = True
                 picked = self._pick_library_scene(exclude={current_id} if current_id else None)
                 if picked is not None:
-                    self._set_current(picked)
+                    # only the song comes from the saved scene: the pool keeps the newest generated cuts
+                    self._set_current(picked, keep_pool=True)
                     fallback_reason = "switched_to_library_scene"
                 else:
                     fallback_reason = "repeat_current_scene"
@@ -372,6 +374,20 @@ class SceneOrchestrator:
             self._run_pipeline(prefer_break=prefer_break, forced_time_slot=time_slot)
         )
         return True
+
+    def _continue_generation(self, *, prefer_break: bool = False) -> None:
+        """After a generation: build the next song's scene if Slot B is empty.
+
+        Once it is ready the GPU waits for the song to end. Making extra cuts in that gap delayed the next
+        song's scene past the end of the song (2026-11-30), and the next song must always be on time.
+        """
+        user_state = self.storage.load_user_state()
+        if user_state.playback_mode != "infinite" or not user_state.settings.auto_generate_next:
+            return
+        if self.next_scene is None:
+            self.schedule_next_generation(
+                prefer_break=prefer_break or self.pomodoro.phase == "break", force=True
+            )
 
     async def cancel_generation(self) -> None:
         if self._active_proc and self._active_proc.returncode is None:
@@ -531,6 +547,116 @@ class SceneOrchestrator:
         finally:
             self._active_proc = None
 
+    @staticmethod
+    def _upscale_plan(settings: AppSettings) -> tuple[Path | None, str]:
+        """(external upscale script or None, upscale model name passed to ComfyUI)."""
+        script: Path | None = None
+        if settings.execution_mode == "comfyui" and settings.video_upscale_model == "realesr-animevideov3-x2":
+            script = Path(REALESRGAN_VIDEO_SCRIPT) if REALESRGAN_VIDEO_SCRIPT else None
+            if script is None or not script.exists():
+                print(
+                    "[orchestrator] realesr-animevideov3-x2 selected but OSHI_REALESRGAN_SCRIPT "
+                    "is not set or missing; skipping upscale",
+                    flush=True,
+                )
+                script = None
+        comfy = "none" if settings.video_upscale_model == "realesr-animevideov3-x2" else settings.video_upscale_model
+        return script, comfy
+
+    async def _gen_keyframe(
+        self,
+        settings: AppSettings,
+        *,
+        prompt: str,
+        out: Path,
+        time_slot: str,
+        action_id: str,
+        prop_ids: list[str],
+        char_path: Path | None,
+        keep_loaded: bool,
+    ) -> None:
+        args = [
+            "--mode",
+            settings.execution_mode,
+            "--prompt",
+            prompt,
+            "--output",
+            str(out),
+            "--time-slot",
+            time_slot,
+            "--action",
+            action_id,
+            "--items",
+            ",".join(prop_ids),
+            "--width",
+            str(settings.video_width),
+            "--height",
+            str(settings.video_height),
+            "--comfyui-url",
+            settings.comfyui_url,
+            "--comfyui-output-dir",
+            settings.comfyui_output_dir,
+            "--command-template",
+            settings.worker_commands.image_command,
+        ]
+        if char_path is not None:
+            args.extend(["--reference", str(char_path)])
+        if keep_loaded:
+            args.append("--no-free-vram")
+        await self._run_worker("backend.workers.gen_image", args)
+
+    async def _gen_video(
+        self,
+        settings: AppSettings,
+        *,
+        keyframe: Path,
+        prompt: str,
+        out: Path,
+        slot: int,
+        keep_loaded: bool,
+        upscale: tuple[Path | None, str],
+    ) -> None:
+        """3 s first=last frame loop video (+ optional external 2x upscale). Caller sets generation.message."""
+        upscale_script, comfy_upscale = upscale
+        self.generation.step = "video"
+        await self.broadcast_state("generation_progress")
+        args = [
+            "--mode",
+            settings.execution_mode,
+            "--first-frame",
+            str(keyframe),
+            "--last-frame",
+            str(keyframe),
+            "--prompt",
+            prompt,
+            "--output",
+            str(out),
+            "--duration",
+            str(settings.video_duration_sec),
+            "--variant",
+            str(slot),
+            "--width",
+            str(settings.video_width),
+            "--height",
+            str(settings.video_height),
+            "--upscale-model",
+            comfy_upscale,
+            "--comfyui-url",
+            settings.comfyui_url,
+            "--comfyui-output-dir",
+            settings.comfyui_output_dir,
+            "--command-template",
+            settings.worker_commands.video_command,
+        ]
+        # the external upscaler needs the VRAM, so ComfyUI frees it after every video in that case
+        if keep_loaded and upscale_script is None:
+            args.append("--no-free-vram")
+        await self._run_worker("backend.workers.gen_video", args)
+        if upscale_script is not None:
+            self.generation.message = "2倍アップスケール中 (realesr-animevideov3)"
+            await self.broadcast_state("generation_progress")
+            await self._upscale_video(upscale_script, out)
+
     async def _run_pipeline(
         self,
         *,
@@ -619,10 +745,14 @@ class SceneOrchestrator:
                     for i in range(variants):
                         if i in slots:
                             continue
-                        for name in (video_files[i], _keyframe_name(i)):
-                            src = base_dir / name
+                        # extra cuts give videos unique names: copy by the name the base scene records
+                        for src_name, dst_name in (
+                            (base.files.videos[i], video_files[i]),
+                            (_keyframe_name(i), _keyframe_name(i)),
+                        ):
+                            src = base_dir / src_name
                             if src.exists():
-                                await asyncio.to_thread(_link_or_copy, src, scene_dir / name)
+                                await asyncio.to_thread(_link_or_copy, src, scene_dir / dst_name)
 
                 # Stage 1: All keyframes consecutively (keep P-H3-Image loaded across cuts)
                 keyframe_paths: list[Path] = []
@@ -633,98 +763,34 @@ class SceneOrchestrator:
                     await self.broadcast_state("generation_progress")
 
                     cut_kf = scene_dir / _keyframe_name(slot)
-                    img_args = [
-                        "--mode",
-                        settings.execution_mode,
-                        "--prompt",
-                        cut_prompts.image,
-                        "--output",
-                        str(cut_kf),
-                        "--time-slot",
-                        time_slot,
-                        "--action",
-                        cut_act.id,
-                        "--items",
-                        ",".join(prop_ids),
-                        "--width",
-                        str(settings.video_width),
-                        "--height",
-                        str(settings.video_height),
-                        "--comfyui-url",
-                        settings.comfyui_url,
-                        "--comfyui-output-dir",
-                        settings.comfyui_output_dir,
-                        "--command-template",
-                        settings.worker_commands.image_command,
-                    ]
-                    if char_path is not None:
-                        img_args.extend(["--reference", str(char_path)])
-                    if g_idx < n_gen - 1:
-                        img_args.append("--no-free-vram")
-                    await self._run_worker("backend.workers.gen_image", img_args)
+                    await self._gen_keyframe(
+                        settings,
+                        prompt=cut_prompts.image,
+                        out=cut_kf,
+                        time_slot=time_slot,
+                        action_id=cut_act.id,
+                        prop_ids=prop_ids,
+                        char_path=char_path,
+                        keep_loaded=g_idx < n_gen - 1,
+                    )
                     keyframe_paths.append(cut_kf)
 
                 # Stage 2: only the first new cut's 3s video. The scene is published right after its BGM so that
                 # a new room starts playing early; the remaining cuts follow and are swapped in while it plays.
-                upscale_script: Path | None = None
-                if settings.execution_mode == "comfyui" and settings.video_upscale_model == "realesr-animevideov3-x2":
-                    upscale_script = Path(REALESRGAN_VIDEO_SCRIPT) if REALESRGAN_VIDEO_SCRIPT else None
-                    if upscale_script is None or not upscale_script.exists():
-                        print(
-                            "[orchestrator] realesr-animevideov3-x2 selected but OSHI_REALESRGAN_SCRIPT "
-                            "is not set or missing; skipping upscale",
-                            flush=True,
-                        )
-                        upscale_script = None
-                comfy_upscale = (
-                    "none"
-                    if settings.video_upscale_model == "realesr-animevideov3-x2"
-                    else settings.video_upscale_model
-                )
+                upscale = self._upscale_plan(settings)
 
                 async def make_video(g_idx: int, *, keep_loaded: bool) -> None:
-                    slot, cut_act, cut_prompts = slots[g_idx], cut_actions[g_idx], cut_prompts_list[g_idx]
-                    cut_kf = keyframe_paths[g_idx]
-                    self.generation.step = "video"
+                    slot, cut_act = slots[g_idx], cut_actions[g_idx]
                     self.generation.message = f"3秒動画 {g_idx + 1}/{n_gen} 生成中 ({cut_act.label})"
-                    await self.broadcast_state("generation_progress")
-                    vid_path = scene_dir / video_files[slot]
-                    vid_args = [
-                        "--mode",
-                        settings.execution_mode,
-                        "--first-frame",
-                        str(cut_kf),
-                        "--last-frame",
-                        str(cut_kf),
-                        "--prompt",
-                        cut_prompts.video,
-                        "--output",
-                        str(vid_path),
-                        "--duration",
-                        str(settings.video_duration_sec),
-                        "--variant",
-                        str(slot),
-                        "--width",
-                        str(settings.video_width),
-                        "--height",
-                        str(settings.video_height),
-                        "--upscale-model",
-                        comfy_upscale,
-                        "--comfyui-url",
-                        settings.comfyui_url,
-                        "--comfyui-output-dir",
-                        settings.comfyui_output_dir,
-                        "--command-template",
-                        settings.worker_commands.video_command,
-                    ]
-                    # the external upscaler needs the VRAM, so ComfyUI frees it after every video in that case
-                    if keep_loaded and upscale_script is None:
-                        vid_args.append("--no-free-vram")
-                    await self._run_worker("backend.workers.gen_video", vid_args)
-                    if upscale_script is not None:
-                        self.generation.message = f"2倍アップスケール {g_idx + 1}/{n_gen} (realesr-animevideov3)"
-                        await self.broadcast_state("generation_progress")
-                        await self._upscale_video(upscale_script, vid_path)
+                    await self._gen_video(
+                        settings,
+                        keyframe=keyframe_paths[g_idx],
+                        prompt=cut_prompts_list[g_idx].video,
+                        out=scene_dir / video_files[slot],
+                        slot=slot,
+                        keep_loaded=keep_loaded,
+                        upscale=upscale,
+                    )
 
                 self.generation.progress = 0.3
                 await make_video(0, keep_loaded=False)
@@ -837,14 +903,9 @@ class SceneOrchestrator:
                 )
                 await self.broadcast_state("generation_completed")
 
-                # Slot B is empty when this scene went straight to Slot A, or when it already started playing
-                # while its remaining cuts were generated: start pre-generating the next one now.
-                if (
-                    self.next_scene is None
-                    and self.storage.load_user_state().playback_mode == "infinite"
-                    and settings.auto_generate_next
-                ):
-                    self.schedule_next_generation(prefer_break=self.pomodoro.phase == "break", force=True)
+                # Slot B empty (this scene went straight to Slot A or already started playing): build the next
+                # scene; otherwise keep making cuts for the pool while this song still has time left.
+                self._continue_generation()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

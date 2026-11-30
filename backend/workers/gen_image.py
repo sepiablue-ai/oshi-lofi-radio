@@ -427,7 +427,8 @@ def generate_comfyui_keyframe(
         if not prompt.startswith("Edit <Picture"):
             cond_inputs["prompt"] = (
                 f"Edit <Picture 1>. Place the exact anime girl from <Picture 1> "
-                f"(preserving her exact face, hairstyle, eye color, and outfit) into a single cohesive 16:9 anime scene: {prompt}"
+                f"(preserving her exact face, hairstyle, eye color, and her exact appearance from <Picture 1>, "
+                f"including what she wears or does not wear) into a single cohesive 16:9 anime scene: {prompt}"
             )
     graph["17"] = {"class_type": "PH3ImageConditioning", "inputs": cond_inputs}
 
