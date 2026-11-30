@@ -175,22 +175,27 @@ def test_rolling_cuts_replace_one_cut_per_scene(tmp_path: Path) -> None:
                 assert same is (i != expected_slot), (expected_slot, i)
             d = storage.buffer_dir / scene.scene_id
             assert all((d / n).exists() for n in ("keyframe.png", "keyframe_02.png", "keyframe_03.png", "bgm.flac"))
-            # The new cut is swapped into the scene on screen right away (not only after this song)
+            # The new cut replaced the oldest cut on screen right away (not only after this song)
             on_screen = orchestrator.current_scene
             assert on_screen.scene_id == prev.scene_id
             assert on_screen.video_urls[expected_slot].startswith(
                 f"/media/buffer/{scene.scene_id}/{scene.files.videos[expected_slot]}?v="
             )
-            await orchestrator.advance_scene()
+            pool = list(on_screen.video_urls)
+            await orchestrator.advance_scene(expected_scene_id=prev.scene_id)
+            # the new song keeps the pool of newest cuts
+            assert orchestrator.current_scene.scene_id == scene.scene_id
+            assert orchestrator.current_scene.video_urls == pool
             prev = scene
 
         # Once every cut of the room was replaced, the room changes: all three cuts are generated again
         await orchestrator._run_pipeline(forced_time_slot="evening")
         scene = orchestrator.next_scene
         assert scene.roll_count == 0 and scene.scene_parts != first.scene_parts
-        # A new room is published after its first cut + BGM; cuts 2 and 3 replace their placeholders later
+        # Each of the new room's three cuts went on screen as it was made (the whole pool is the new room now);
+        # on disk the placeholders were replaced by three different videos
         d = storage.buffer_dir / scene.scene_id
-        assert all("?v=" in url for url in scene.video_urls[1:])
+        assert all(url.startswith(f"/media/buffer/{scene.scene_id}/") for url in orchestrator.current_scene.video_urls)
         assert len({(d / v).read_bytes() for v in scene.files.videos}) == 3
         await orchestrator.advance_scene()
 
@@ -200,8 +205,12 @@ def test_rolling_cuts_replace_one_cut_per_scene(tmp_path: Path) -> None:
         assert scene.roll_count == 0 and scene.time_slot == "night"
         await orchestrator.advance_scene()
 
-        # When the next scene is not ready, a random saved scene plays instead of repeating the song
+        # A second tab reporting the end of a song that already ended does not skip another song
         playing = orchestrator.current_scene.scene_id
+        res = await orchestrator.advance_scene(expected_scene_id="an_older_scene")
+        assert res["fallback_reason"] == "already_advanced" and orchestrator.current_scene.scene_id == playing
+
+        # When the next scene is not ready, a random saved scene plays instead of repeating the song
         res = await orchestrator.advance_scene()
         assert res["fallback_reason"] == "switched_to_library_scene"
         assert orchestrator.current_scene.scene_id != playing

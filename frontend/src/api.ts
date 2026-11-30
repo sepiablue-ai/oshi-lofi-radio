@@ -22,7 +22,11 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   getState: () => jsonFetch<AppStateResponse>("/api/state"),
 
-  advanceScene: (reason: "track_end" | "manual_skip" | "pomodoro_break" = "track_end", preferBreak = false) =>
+  advanceScene: (
+    reason: "track_end" | "manual_skip" | "pomodoro_break" = "track_end",
+    preferBreak = false,
+    sceneId: string | null = null,
+  ) =>
     jsonFetch<{
       current_scene: ScenePayload | null;
       next_scene: ScenePayload | null;
@@ -30,7 +34,7 @@ export const api = {
       fallback_reason: string;
     }>("/api/player/advance", {
       method: "POST",
-      body: JSON.stringify({ reason, prefer_break: preferBreak }),
+      body: JSON.stringify({ reason, prefer_break: preferBreak, scene_id: sceneId }),
     }),
 
   selectScene: (sceneId: string) =>

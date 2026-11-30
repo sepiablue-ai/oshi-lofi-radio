@@ -40,10 +40,35 @@ export function VideoStage({ scene, crossfadeSec, currentTime }: VideoStageProps
   const PART_DURATION_SEC = 30;
   const videoUrls = scene?.video_urls ?? [];
   const totalCuts = Math.max(1, videoUrls.length);
+
+  // Rotation start: cut 0 at the start of a song, or a freshly generated cut the moment it replaces an old one
+  // (it plays at once, then the rotation continues from it every 30 s)
+  const [rotation, setRotation] = useState<{ sceneId: string | null; index: number; startTime: number }>({
+    sceneId: null,
+    index: 0,
+    startTime: 0,
+  });
+  const prevUrlsRef = useRef<{ sceneId: string | null; urls: string[] }>({ sceneId: null, urls: [] });
+  const urlsKey = videoUrls.join("|");
+  useEffect(() => {
+    const prev = prevUrlsRef.current;
+    prevUrlsRef.current = { sceneId, urls: videoUrls };
+    if (!sceneId) return;
+    if (prev.sceneId !== sceneId) {
+      setRotation({ sceneId, index: 0, startTime: 0 });
+      return;
+    }
+    const swapped = videoUrls.findIndex((url, i) => prev.urls[i] !== undefined && prev.urls[i] !== url);
+    if (swapped >= 0) setRotation({ sceneId, index: swapped, startTime: Math.max(0, currentTime) });
+  }, [sceneId, urlsKey]);
+
+  const rotationValid = rotation.sceneId === sceneId && !freshScene;
   const cutIndex =
-    totalCuts <= 1 || freshScene
+    totalCuts <= 1 || !rotationValid
       ? 0
-      : Math.floor(Math.max(0, currentTime) / PART_DURATION_SEC) % totalCuts;
+      : (rotation.index +
+          Math.floor(Math.max(0, currentTime - rotation.startTime) / PART_DURATION_SEC)) %
+        totalCuts;
   const targetUrl = videoUrls[cutIndex] ?? "";
   // The URL is part of the key: a cut swapped in while the scene plays (same scene, same index) must fade in too
   const targetKey = scene ? `${scene.scene_id}::cut_${cutIndex}::${targetUrl}` : null;

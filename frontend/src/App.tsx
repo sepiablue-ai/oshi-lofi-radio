@@ -90,7 +90,7 @@ export function App() {
 
   const handleTrackEnding = useCallback(async (): Promise<boolean> => {
     const prevId = currentScene?.scene_id;
-    const res = await api.advanceScene("track_end");
+    const res = await api.advanceScene("track_end", false, prevId ?? null);
     await refreshState();
     return Boolean(res.current_scene && res.current_scene.scene_id !== prevId);
   }, [currentScene?.scene_id, refreshState]);

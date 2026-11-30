@@ -81,7 +81,7 @@ def create_app(
 
     @app.post("/api/player/advance")
     async def advance_player(req: AdvanceRequest) -> dict[str, Any]:
-        return await orchestrator.advance_scene(prefer_break=req.prefer_break)
+        return await orchestrator.advance_scene(prefer_break=req.prefer_break, expected_scene_id=req.scene_id)
 
     @app.post("/api/player/select/{scene_id}")
     async def select_scene(scene_id: str) -> dict[str, Any]:

@@ -111,6 +111,9 @@ class SceneOrchestrator:
         self._played_scene_ids: set[str] = set()
         # newest generated scene: base of the rolling cuts (current_scene may be a replayed library scene)
         self._last_generated: ScenePayload | None = None
+        # Video pool = the cuts on screen (current_scene.video_urls). Every newly generated cut replaces the
+        # oldest one right away, whatever the song; a generated next scene inherits the pool when its song starts.
+        self._pool_ages: list[float] = []
         # Generation runs only while a browser tab is open (closing the tab must not leave the GPU working)
         self.require_viewer = True
         self._unwatched_task: asyncio.Task[None] | None = None
@@ -123,7 +126,7 @@ class SceneOrchestrator:
 
         if user_state.playback_mode == "favorites_only":
             favs = self.storage.list_scenes("favorite")
-            self.current_scene = favs[0] if favs else None
+            self._set_current(favs[0] if favs else None)
         else:
             buffered = self.storage.list_scenes("buffer")
             # Start from the newest scene of the current time slot: its room can keep rolling (one new cut, swapped
@@ -133,9 +136,9 @@ class SceneOrchestrator:
             start = same_slot[0] if same_slot else (buffered[0] if buffered else None)
             self._last_generated = start
             if user_state.playback_mode == "library":
-                self.current_scene = self._pick_library_scene()
+                self._set_current(self._pick_library_scene())
             else:
-                self.current_scene = start
+                self._set_current(start)
 
         if (
             auto_trigger
@@ -232,7 +235,7 @@ class SceneOrchestrator:
             favs = self.storage.list_scenes("favorite")
             if favs:
                 self._favorite_cursor = 0
-                self.current_scene = favs[0]
+                self._set_current(favs[0])
                 self.next_scene = favs[1 % len(favs)] if len(favs) > 1 else favs[0]
         elif mode == "library":
             self.next_scene = None
@@ -274,16 +277,30 @@ class SceneOrchestrator:
         if found is None:
             return None
         scene, _ = found
-        self.current_scene = scene
+        self._set_current(scene)
         await self.broadcast_state("scene_selected")
         return scene
 
-    async def advance_scene(self, *, prefer_break: bool = False) -> dict[str, Any]:
+    async def advance_scene(
+        self, *, prefer_break: bool = False, expected_scene_id: str | None = None
+    ) -> dict[str, Any]:
         """Transition Slot A -> Slot B on track end or manual skip.
 
         When the next generated scene is not ready (e.g. a new room needs all cuts), play a random saved scene
         instead of repeating the current song.
         """
+        if (
+            expected_scene_id is not None
+            and self.current_scene is not None
+            and self.current_scene.scene_id != expected_scene_id
+        ):
+            # another tab already moved on from that song: just report the scene now playing
+            return {
+                "current_scene": self.current_scene,
+                "next_scene": self.next_scene,
+                "fallback_used": False,
+                "fallback_reason": "already_advanced",
+            }
         user_state = self.storage.load_user_state()
         fallback_used = False
         fallback_reason = ""
@@ -295,7 +312,7 @@ class SceneOrchestrator:
             favs = self.storage.list_scenes("favorite")
             if favs:
                 self._favorite_cursor = (self._favorite_cursor + 1) % len(favs)
-                self.current_scene = favs[self._favorite_cursor]
+                self._set_current(favs[self._favorite_cursor])
                 self.next_scene = favs[(self._favorite_cursor + 1) % len(favs)]
             else:
                 fallback_used = True
@@ -303,13 +320,14 @@ class SceneOrchestrator:
         elif user_state.playback_mode == "library":
             picked = self._pick_library_scene(exclude={current_id} if current_id else None)
             if picked is not None:
-                self.current_scene = picked
+                self._set_current(picked)
             else:
                 fallback_used = True
                 fallback_reason = "repeat_current_scene"
         else:
             if self.next_scene is not None:
-                self.current_scene = self.next_scene
+                # new song, same pool: the newest cuts keep playing (they were swapped in as they were made)
+                self._set_current(self.next_scene, keep_pool=True)
                 self.next_scene = None
                 if user_state.settings.auto_generate_next:
                     self.schedule_next_generation(prefer_break=prefer_break or self.pomodoro.phase == "break")
@@ -317,7 +335,7 @@ class SceneOrchestrator:
                 fallback_used = True
                 picked = self._pick_library_scene(exclude={current_id} if current_id else None)
                 if picked is not None:
-                    self.current_scene = picked
+                    self._set_current(picked)
                     fallback_reason = "switched_to_library_scene"
                 else:
                     fallback_reason = "repeat_current_scene"
@@ -447,19 +465,41 @@ class SceneOrchestrator:
         finally:
             self._active_proc = None
 
-    def _swap_cut_live(self, target_ids: set[str], slot: int, scene_dir: Path, video_name: str) -> bool:
-        """Point cut `slot` of the playing / waiting scene(s) in `target_ids` at a freshly generated video.
+    def _set_current(self, scene: ScenePayload | None, *, keep_pool: bool = False) -> None:
+        """Make `scene` the one on screen. keep_pool: show the current pool (newest cuts) with the new song."""
+        if (
+            keep_pool
+            and scene is not None
+            and self.current_scene is not None
+            and len(self.current_scene.video_urls) == len(scene.video_urls)
+        ):
+            scene = scene.model_copy(update={"video_urls": list(self.current_scene.video_urls)})
+        else:
+            self._pool_ages = [0.0] * (len(scene.video_urls) if scene else 0)
+        self.current_scene = scene
+
+    def _push_cut(self, scene_dir: Path, video_name: str) -> int | None:
+        """Replace the oldest cut on screen with a freshly generated video; returns the replaced slot.
 
         Only the in-memory payload changes; the query string makes the browser fetch the new file even when a
         placeholder with the same name was shown before.
         """
-        url = f"/media/buffer/{scene_dir.name}/{video_name}?v={time.time_ns()}"
-        swapped = False
-        for scene in (self.current_scene, self.next_scene):
-            if scene is not None and scene.scene_id in target_ids and slot < len(scene.video_urls):
-                scene.video_urls[slot] = url
-                swapped = True
-        return swapped
+        scene = self.current_scene
+        if scene is None or not scene.video_urls:
+            return None
+        if len(self._pool_ages) != len(scene.video_urls):
+            self._pool_ages = [0.0] * len(scene.video_urls)
+        slot = min(range(len(self._pool_ages)), key=lambda i: self._pool_ages[i])
+        urls = list(scene.video_urls)
+        urls[slot] = f"/media/buffer/{scene_dir.name}/{video_name}?v={time.time_ns()}"
+        self.current_scene = scene.model_copy(update={"video_urls": urls})
+        self._pool_ages[slot] = time.time()
+        return slot
+
+    async def _show_new_cut(self, scene_dir: Path, video_name: str) -> None:
+        slot = self._push_cut(scene_dir, video_name)
+        if slot is not None:
+            await self.broadcast_state("cut_swapped", {"slot": slot})
 
     async def _upscale_video(self, upscale_script: Path, vid_path: Path) -> None:
         """Lightweight realesr-animevideov3 2x upscale (external script, run after ComfyUI freed its VRAM)."""
@@ -688,9 +728,8 @@ class SceneOrchestrator:
 
                 self.generation.progress = 0.3
                 await make_video(0, keep_loaded=False)
-                if base is not None and self._swap_cut_live({base.scene_id}, slots[0], scene_dir, video_files[slots[0]]):
-                    # rolling: the scene on screen shows the new cut right away instead of after this song
-                    await self.broadcast_state("cut_swapped")
+                # the new cut goes on screen right away, replacing the oldest of the three
+                await self._show_new_cut(scene_dir, video_files[slots[0]])
                 # cuts still to come play the first new cut until they are swapped in
                 for g_idx in range(1, n_gen):
                     await asyncio.to_thread(
@@ -770,7 +809,9 @@ class SceneOrchestrator:
                 self._last_generated = payload
                 promoted_to_current = False
                 if self.current_scene is None:
-                    self.current_scene = payload
+                    self._set_current(payload)
+                    # its first cut is already real; the placeholder slots are replaced first
+                    self._pool_ages[slots[0]] = time.time()
                     promoted_to_current = True
                 else:
                     self.next_scene = payload
@@ -779,12 +820,11 @@ class SceneOrchestrator:
                     self.generation.message = f"シーン再生準備OK・残りのカットを生成中 ({action.label})"
                     await self.broadcast_state("scene_ready")
 
-                # Stage 5: remaining cuts of a new room, swapped in live (on screen, or still waiting as Slot B)
+                # Stage 5: remaining cuts of a new room, each shown as soon as it is done
                 for g_idx in range(1, n_gen):
                     self.generation.progress = 0.94 + 0.05 * g_idx / n_gen
                     await make_video(g_idx, keep_loaded=g_idx < n_gen - 1)
-                    self._swap_cut_live({scene_id}, slots[g_idx], scene_dir, video_files[slots[g_idx]])
-                    await self.broadcast_state("cut_swapped")
+                    await self._show_new_cut(scene_dir, video_files[slots[g_idx]])
 
                 self.generation.is_running = False
                 self.generation.step = "idle"

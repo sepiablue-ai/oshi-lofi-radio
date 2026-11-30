@@ -162,6 +162,8 @@ class PomodoroUpdateRequest(BaseModel):
 class AdvanceRequest(BaseModel):
     reason: Literal["track_end", "manual_skip", "pomodoro_break", "mode_switch"] = "track_end"
     prefer_break: bool = False
+    # the scene the caller was playing; with several tabs open only the first track end advances
+    scene_id: str | None = None
 
 
 class GenerateRequest(BaseModel):
