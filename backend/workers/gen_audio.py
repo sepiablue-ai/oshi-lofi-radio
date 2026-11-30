@@ -5,6 +5,7 @@ import array
 import hashlib
 import math
 import random
+import shutil
 import subprocess
 import tempfile
 import wave
@@ -357,25 +358,20 @@ def generate_comfyui_yue2_audio(
         with tempfile.TemporaryDirectory() as tmp_dir:
             raw_path = Path(tmp_dir) / audio_files[0]["filename"]
             client.download_output(audio_files[0], raw_path)
+            # SaveAudio writes FLAC: keep the model output as is (lossless, about 40% of a WAV)
             if raw_path.suffix.lower() == output_path.suffix.lower():
-                output_path.write_bytes(raw_path.read_bytes())
+                shutil.copyfile(raw_path, output_path)
             else:
-                cmd = [
-                    "ffmpeg",
-                    "-y",
-                    "-loglevel",
-                    "error",
-                    "-i",
-                    str(raw_path),
-                    "-acodec",
-                    "pcm_s16le",
-                    str(output_path),
-                ]
-                res = subprocess.run(cmd, check=False)
-                if res.returncode != 0:
-                    raise RuntimeError(f"FFmpeg audio conversion failed (code {res.returncode})")
+                _convert_audio(raw_path, output_path)
     finally:
         client.free_vram()
+
+
+def _convert_audio(src: Path, dst: Path) -> None:
+    """Re-container audio with FFmpeg; the codec follows dst's extension (e.g. .flac = lossless)."""
+    res = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), str(dst)], check=False)
+    if res.returncode != 0 or not dst.exists():
+        raise RuntimeError(f"FFmpeg audio conversion failed (code {res.returncode})")
 
 
 def main() -> None:
@@ -421,12 +417,19 @@ def main() -> None:
             if not output_path.exists():
                 raise FileNotFoundError(f"Expected output audio not created: {output_path}")
         else:
-            generate_mock_lofi_wav(
-                output_path=output_path,
-                prompt=args.prompt,
-                time_slot=args.time_slot,
-                duration_sec=args.duration,
-            )
+            ensure_parent(output_path)
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                mock_wav = Path(tmp_dir) / "mock.wav"
+                generate_mock_lofi_wav(
+                    output_path=mock_wav,
+                    prompt=args.prompt,
+                    time_slot=args.time_slot,
+                    duration_sec=args.duration,
+                )
+                if output_path.suffix.lower() == ".wav":
+                    shutil.copyfile(mock_wav, output_path)
+                else:
+                    _convert_audio(mock_wav, output_path)
         print(f"[gen_audio] generated {output_path}", flush=True)
     finally:
         cleanup_memory()

@@ -10,6 +10,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+# Every output this app asks ComfyUI to save goes under this subfolder (oshi_lofi/..., audio/oshi_lofi/...)
+APP_SUBFOLDER = "oshi_lofi"
+
 
 class ComfyUIClient:
     """Minimal stdlib HTTP client for local ComfyUI API with explicit VRAM unloading."""
@@ -116,7 +119,11 @@ class ComfyUIClient:
         if self.output_dir and file_type == "output":
             local_src = self.output_dir / subfolder / filename if subfolder else self.output_dir / filename
             if local_src.exists():
-                shutil.copy2(local_src, dest_path)
+                if APP_SUBFOLDER in Path(subfolder).parts:
+                    # the app keeps its own copy in data/; leaving one in ComfyUI/output too only fills the disk
+                    shutil.move(str(local_src), str(dest_path))
+                else:
+                    shutil.copy2(local_src, dest_path)
                 return dest_path
 
         qs = urllib.parse.urlencode({"filename": filename, "subfolder": subfolder, "type": file_type})

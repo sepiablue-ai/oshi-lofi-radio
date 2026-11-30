@@ -25,7 +25,7 @@ class PromptSet(BaseModel):
 class SceneFiles(BaseModel):
     keyframe: str = "keyframe.png"
     videos: list[str] = Field(default_factory=lambda: ["loop_01.mp4"])
-    audio: str = "bgm.wav"
+    audio: str = "bgm.flac"
 
 
 class SceneMeta(BaseModel):
@@ -70,8 +70,6 @@ class WorkerCommandConfig(BaseModel):
 class AppSettings(BaseModel):
     execution_mode: ExecutionMode = "mock"
     time_slot_override: TimeSlotOverride = "auto"
-    # generated scenes kept on disk; they are the library for random replay
-    buffer_limit: int = Field(default=40, ge=3, le=500)
     video_width: int = Field(default=1216, ge=512, le=2048)
     video_height: int = Field(default=832, ge=512, le=2048)
     video_upscale_model: str = "none"
@@ -120,7 +118,7 @@ class AppStateResponse(BaseModel):
     pomodoro: PomodoroStatus
     user_state: UserState
     favorites: list[ScenePayload]
-    buffer_scenes: list[ScenePayload]
+    buffer_count: int  # finished generated scenes; only the number is shown, so the list is not sent
     presets: list[ScenePayload]
     characters: list[str]
     current_time_slot: TimeSlot
@@ -129,7 +127,6 @@ class AppStateResponse(BaseModel):
 class SettingsPatch(BaseModel):
     execution_mode: ExecutionMode | None = None
     time_slot_override: TimeSlotOverride | None = None
-    buffer_limit: int | None = Field(default=None, ge=3, le=500)
     video_width: int | None = Field(default=None, ge=512, le=2048)
     video_height: int | None = Field(default=None, ge=512, le=2048)
     video_upscale_model: str | None = None

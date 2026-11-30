@@ -206,7 +206,7 @@ export function App() {
                   value={m}
                   disabled={
                     (m === "favorites_only" && state.favorites.length === 0) ||
-                    (m === "library" && state.buffer_scenes.length + state.favorites.length === 0)
+                    (m === "library" && state.buffer_count + state.favorites.length === 0)
                   }
                 >
                   {PLAYBACK_MODE_LABELS[m]}
@@ -252,7 +252,7 @@ export function App() {
                 </button>
               </>
             ) : state.playback_mode !== "infinite" ? (
-              <span>GPU 停止中（保存済み {state.buffer_scenes.length + state.favorites.length} シーン）</span>
+              <span>GPU 停止中（保存済み {state.buffer_count + state.favorites.length} シーン）</span>
             ) : nextScene ? (
               <>
                 <span className="ready-dot" />

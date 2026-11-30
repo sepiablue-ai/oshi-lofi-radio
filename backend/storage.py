@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
-from typing import Iterable
 
 from backend.config import (
     BUFFER_DIR,
@@ -146,6 +145,13 @@ class StorageManager:
         scenes.sort(key=lambda s: s.created_at, reverse=True)
         return scenes
 
+    def count_scenes(self, source: str) -> int:
+        """Number of finished scenes (folders with scene_meta.json) without reading every meta file."""
+        root = self._root_for_source(source)
+        if not root.exists():
+            return 0
+        return sum(1 for entry in root.iterdir() if (entry / "scene_meta.json").is_file())
+
     def find_scene(self, scene_id: str) -> tuple[ScenePayload, Path] | None:
         for source in ("favorite", "buffer", "preset"):
             candidate = self._root_for_source(source) / scene_id
@@ -205,21 +211,17 @@ class StorageManager:
                 pass
         return True
 
-    def prune_buffer(self, *, limit: int = 5, protected_scene_ids: Iterable[str] = ()) -> list[str]:
-        """Keep only the newest `limit` buffer scenes, protecting active slots."""
-        protected = set(protected_scene_ids)
-        scenes = self.list_scenes("buffer")
-        removed: list[str] = []
-        if len(scenes) <= limit:
-            return removed
+    def remove_incomplete_scenes(self) -> list[str]:
+        """Delete buffer folders of generations that stopped before finishing.
 
-        kept = 0
-        for scene in scenes:
-            if kept < limit or scene.scene_id in protected:
-                kept += 1
-                continue
-            target = self.buffer_dir / scene.scene_id
-            if target.exists():
-                shutil.rmtree(target, ignore_errors=True)
-                removed.append(scene.scene_id)
+        A scene is written to `scene_meta.json` only once its first cut and BGM are done, so a folder without it
+        can never be played or listed. Call this only while no generation is running.
+        """
+        removed: list[str] = []
+        if not self.buffer_dir.exists():
+            return removed
+        for entry in self.buffer_dir.iterdir():
+            if entry.is_dir() and not (entry / "scene_meta.json").exists():
+                shutil.rmtree(entry, ignore_errors=True)
+                removed.append(entry.name)
         return removed

@@ -13,19 +13,6 @@
 - weight: 2
 - video: the sheer curtain swaying very slightly in a soft breeze
 
-## light_shimmer
-- label: 光がゆらめく
-- weight: 2
-- excludes: time:night
-- video: soft sunlight shimmering faintly across the desk
-
-## dust_motes
-- label: 光の粒が舞う
-- weight: 1
-- requires: clear_sky
-- excludes: time:night
-- video: tiny dust motes floating slowly in the beam of light
-
 ## lamp_glow
 - label: ランプがやさしく灯る
 - weight: 1.5

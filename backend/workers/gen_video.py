@@ -340,7 +340,7 @@ def generate_comfyui_fl2va_video(
                 )
                 if not matches:
                     raise RuntimeError(f"SaveVideo finished but no mp4 found for prefix {prefix}")
-                shutil.copy2(matches[0], raw_mp4_path)
+                shutil.move(str(matches[0]), str(raw_mp4_path))
             else:
                 raise RuntimeError(f"Could not locate SaveVideo output: {outputs}")
         finally:

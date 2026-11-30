@@ -45,7 +45,8 @@ export function VideoStage({ scene, crossfadeSec, currentTime }: VideoStageProps
       ? 0
       : Math.floor(Math.max(0, currentTime) / PART_DURATION_SEC) % totalCuts;
   const targetUrl = videoUrls[cutIndex] ?? "";
-  const targetKey = scene ? `${scene.scene_id}::cut_${cutIndex}` : null;
+  // The URL is part of the key: a cut swapped in while the scene plays (same scene, same index) must fade in too
+  const targetKey = scene ? `${scene.scene_id}::cut_${cutIndex}::${targetUrl}` : null;
 
   // Crossfade to the alternate video layer whenever the part or cut changes
   useEffect(() => {

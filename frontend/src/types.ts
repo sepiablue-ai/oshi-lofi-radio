@@ -47,7 +47,6 @@ export interface WorkerCommandConfig {
 export interface AppSettings {
   execution_mode: ExecutionMode;
   time_slot_override: TimeSlotOverride;
-  buffer_limit: number;
   video_width: number;
   video_height: number;
   video_upscale_model: string;
@@ -94,7 +93,7 @@ export interface AppStateResponse {
   pomodoro: PomodoroStatus;
   user_state: UserState;
   favorites: ScenePayload[];
-  buffer_scenes: ScenePayload[];
+  buffer_count: number;
   presets: ScenePayload[];
   characters: string[];
   current_time_slot: TimeSlot;

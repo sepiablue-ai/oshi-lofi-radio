@@ -54,20 +54,20 @@ def test_time_slot_and_prompt_builder() -> None:
     assert "lofi" in prompts.audio.lower()
 
 
-def test_storage_unlock_favorites_and_buffer_prune(tmp_path: Path) -> None:
+def test_storage_favorites_and_incomplete_cleanup(tmp_path: Path) -> None:
     storage = _make_storage(tmp_path)
 
     state = storage.add_work_seconds(15 * 60)
     assert state.total_work_seconds == 15 * 60
 
-    # Create 5 dummy buffer scenes and prune to limit=3
+    # Create 5 finished dummy buffer scenes
     for idx in range(5):
         sid = f"20261129_21000{idx}_night_study"
         sdir = storage.buffer_dir / sid
         sdir.mkdir(parents=True, exist_ok=True)
         (sdir / "keyframe.png").write_bytes(b"png")
         (sdir / "loop_01.mp4").write_bytes(b"mp4")
-        (sdir / "bgm.wav").write_bytes(b"wav")
+        (sdir / "bgm.flac").write_bytes(b"flac")
         meta = SceneMeta(
             scene_id=sid,
             created_at=f"2026-11-29T21:00:0{idx}+09:00",
@@ -84,15 +84,19 @@ def test_storage_unlock_favorites_and_buffer_prune(tmp_path: Path) -> None:
         )
         storage.save_scene_meta(sdir, meta)
 
-    # Copy oldest to favorites before pruning
     fav = storage.copy_to_favorites("20261129_210000_night_study")
     assert fav is not None
     assert fav.is_favorite is True
 
-    removed = storage.prune_buffer(limit=3)
-    assert len(removed) == 2
-    assert len(storage.list_scenes("buffer")) == 3
-    # Favorite remains protected in data/favorites
+    # Generations stopped midway (no scene_meta.json) are removed; finished scenes are all kept (no count limit)
+    for name, files in (("20261130_000000_stopped_empty", []), ("20261130_000100_stopped_no_bgm", ["loop_01.mp4"])):
+        d = storage.buffer_dir / name
+        d.mkdir(parents=True)
+        for f in files:
+            (d / f).write_bytes(b"x")
+    removed = storage.remove_incomplete_scenes()
+    assert sorted(removed) == ["20261130_000000_stopped_empty", "20261130_000100_stopped_no_bgm"]
+    assert len(storage.list_scenes("buffer")) == 5
     assert len(storage.list_scenes("favorite")) == 1
 
 
@@ -123,7 +127,7 @@ def test_serial_subprocess_pipeline_cpu_mock(tmp_path: Path) -> None:
         scene_dir = storage.buffer_dir / first_id
         assert (scene_dir / "keyframe.png").exists()
         assert (scene_dir / "loop_01.mp4").exists()
-        assert (scene_dir / "bgm.wav").exists()
+        assert (scene_dir / "bgm.flac").exists()
         assert (scene_dir / "scene_meta.json").exists()
 
         # Second generated scene lands in next_scene and advances cleanly
@@ -170,7 +174,13 @@ def test_rolling_cuts_replace_one_cut_per_scene(tmp_path: Path) -> None:
                 same = scene.cut_parts[i] == prev.cut_parts[i] and files(scene)[i] == files(prev)[i]
                 assert same is (i != expected_slot), (expected_slot, i)
             d = storage.buffer_dir / scene.scene_id
-            assert all((d / n).exists() for n in ("keyframe.png", "keyframe_02.png", "keyframe_03.png", "bgm.wav"))
+            assert all((d / n).exists() for n in ("keyframe.png", "keyframe_02.png", "keyframe_03.png", "bgm.flac"))
+            # The new cut is swapped into the scene on screen right away (not only after this song)
+            on_screen = orchestrator.current_scene
+            assert on_screen.scene_id == prev.scene_id
+            assert on_screen.video_urls[expected_slot].startswith(
+                f"/media/buffer/{scene.scene_id}/{scene.files.videos[expected_slot]}?v="
+            )
             await orchestrator.advance_scene()
             prev = scene
 
@@ -178,6 +188,10 @@ def test_rolling_cuts_replace_one_cut_per_scene(tmp_path: Path) -> None:
         await orchestrator._run_pipeline(forced_time_slot="evening")
         scene = orchestrator.next_scene
         assert scene.roll_count == 0 and scene.scene_parts != first.scene_parts
+        # A new room is published after its first cut + BGM; cuts 2 and 3 replace their placeholders later
+        d = storage.buffer_dir / scene.scene_id
+        assert all("?v=" in url for url in scene.video_urls[1:])
+        assert len({(d / v).read_bytes() for v in scene.files.videos}) == 3
         await orchestrator.advance_scene()
 
         # A new time slot also changes the room
@@ -288,8 +302,8 @@ def test_prompt_parts_combinations() -> None:
             assert scene["season"].id == "winter"
         if cut["pose"].id == "hugging_plush":
             assert "item:plush_cat" in prop_tags
-        if slot == "night":
-            assert cut["motion"].id not in {"light_shimmer", "dust_motes"}
+        # sparkle-type motions were removed (they drew glittering spots in the video)
+        assert cut["motion"].id not in {"light_shimmer", "dust_motes"}
         if cut["motion"].id == "steam_rising":
             assert "item:ceramic_mug" in prop_tags
         prompts = build_scene_prompts(

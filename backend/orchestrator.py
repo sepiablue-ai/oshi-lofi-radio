@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 import random
 import json
+import os
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
 import wave
 from datetime import datetime
@@ -46,6 +48,17 @@ from backend.storage import StorageManager
 def _keyframe_name(slot: int) -> str:
     """Keyframe file of cut ``slot`` (cut 0's keyframe is the scene poster)."""
     return "keyframe.png" if slot == 0 else f"keyframe_{slot + 1:02d}.png"
+
+
+def _link_or_copy(src: Path, dst: Path) -> None:
+    """Reuse an unchanged cut without a second copy on disk (hard link); copy when linking is not possible.
+
+    Only for files that are never rewritten in place: writing into a hard link would change both scenes.
+    """
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
 
 
 def probe_audio_duration(audio_path: Path, fallback: float) -> float:
@@ -105,17 +118,24 @@ class SceneOrchestrator:
     async def startup(self, *, auto_trigger: bool = True) -> None:
         """Initialize Slot A from existing real scenes (no mock preset); wait cleanly until first scene is ready."""
         user_state = self.storage.load_user_state()
+        # Nothing is generating yet: every folder without scene_meta.json is a generation that was stopped midway
+        self.storage.remove_incomplete_scenes()
 
         if user_state.playback_mode == "favorites_only":
             favs = self.storage.list_scenes("favorite")
             self.current_scene = favs[0] if favs else None
         else:
             buffered = self.storage.list_scenes("buffer")
-            self._last_generated = buffered[0] if buffered else None
+            # Start from the newest scene of the current time slot: its room can keep rolling (one new cut, swapped
+            # in within the first song) instead of building a whole new room (three cuts) before anything changes.
+            slot = resolve_time_slot(override=user_state.settings.time_slot_override)
+            same_slot = [s for s in buffered if s.time_slot == slot]
+            start = same_slot[0] if same_slot else (buffered[0] if buffered else None)
+            self._last_generated = start
             if user_state.playback_mode == "library":
                 self.current_scene = self._pick_library_scene()
             else:
-                self.current_scene = buffered[0] if buffered else None
+                self.current_scene = start
 
         if (
             auto_trigger
@@ -196,7 +216,7 @@ class SceneOrchestrator:
             pomodoro=self.pomodoro,
             user_state=user_state,
             favorites=self.storage.list_scenes("favorite"),
-            buffer_scenes=self.storage.list_scenes("buffer"),
+            buffer_count=self.storage.count_scenes("buffer"),
             presets=self.storage.list_scenes("preset"),
             characters=self.storage.list_characters(),
             current_time_slot=current_slot,
@@ -354,6 +374,8 @@ class SceneOrchestrator:
         settings = self.storage.load_user_state().settings
         if settings.execution_mode == "comfyui":
             await asyncio.to_thread(self._stop_comfyui_work, settings.comfyui_url)
+        # the stopped generation's folder can never be played (no scene_meta.json yet)
+        await asyncio.to_thread(self.storage.remove_incomplete_scenes)
         self.generation.is_running = False
         self.generation.step = "idle"
         self.generation.progress = 0.0
@@ -422,6 +444,50 @@ class SceneOrchestrator:
             if proc.returncode != 0:
                 err_text = (stderr or stdout or b"").decode("utf-8", errors="replace").strip()
                 raise RuntimeError(f"{module_name} failed (code {proc.returncode}): {err_text[-400:]}")
+        finally:
+            self._active_proc = None
+
+    def _swap_cut_live(self, target_ids: set[str], slot: int, scene_dir: Path, video_name: str) -> bool:
+        """Point cut `slot` of the playing / waiting scene(s) in `target_ids` at a freshly generated video.
+
+        Only the in-memory payload changes; the query string makes the browser fetch the new file even when a
+        placeholder with the same name was shown before.
+        """
+        url = f"/media/buffer/{scene_dir.name}/{video_name}?v={time.time_ns()}"
+        swapped = False
+        for scene in (self.current_scene, self.next_scene):
+            if scene is not None and scene.scene_id in target_ids and slot < len(scene.video_urls):
+                scene.video_urls[slot] = url
+                swapped = True
+        return swapped
+
+    async def _upscale_video(self, upscale_script: Path, vid_path: Path) -> None:
+        """Lightweight realesr-animevideov3 2x upscale (external script, run after ComfyUI freed its VRAM)."""
+        raw_tmp = vid_path.with_suffix(".raw.mp4")
+        vid_path.replace(raw_tmp)
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-X",
+            "utf8",
+            str(upscale_script),
+            str(raw_tmp),
+            "--scale",
+            "2",
+            "--output",
+            str(vid_path),
+            "--overwrite",
+            cwd=str(BASE_DIR),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        self._active_proc = proc
+        try:
+            out_b, err_b = await proc.communicate()
+            if proc.returncode != 0 or not vid_path.exists():
+                raw_tmp.replace(vid_path)
+                err_txt = (err_b or out_b or b"").decode("utf-8", errors="replace")[-300:]
+                raise RuntimeError(f"upscale_video failed: {err_txt}")
+            raw_tmp.unlink(missing_ok=True)
         finally:
             self._active_proc = None
 
@@ -502,11 +568,11 @@ class SceneOrchestrator:
             self.generation.target_scene_id = scene_id
 
             try:
-                # Generate N distinct 3s scenes (default 3) using batched stage order:
+                # Generate the N new cuts (1 when rolling, 3 for a new room) in this order:
                 # Stage 1: All N keyframes (single P-H3-Image load -> /free after last)
-                # Stage 2: All N 3s videos (single pi-H3 2step load -> /free after last)
-                # Stage 3: Optional lightweight realesr-animevideov3 2x upscale on all N videos
-                # Stage 4: 1 part BGM (3 min, single YuE2 load -> /free)
+                # Stage 2: The first new cut's 3s video (+ optional realesr-animevideov3 2x upscale)
+                # Stage 4: 1 part BGM (3 min, single YuE2 load -> /free), then the scene is published
+                # Stage 5: The remaining videos, each swapped into the published scene as soon as it is done
                 # Each scene folder stays self-contained (buffer pruning, favorites): copy the reused cuts.
                 video_files = [f"loop_{i + 1:02d}.mp4" for i in range(variants)]
                 if base_dir is not None:
@@ -516,7 +582,7 @@ class SceneOrchestrator:
                         for name in (video_files[i], _keyframe_name(i)):
                             src = base_dir / name
                             if src.exists():
-                                await asyncio.to_thread(shutil.copy2, src, scene_dir / name)
+                                await asyncio.to_thread(_link_or_copy, src, scene_dir / name)
 
                 # Stage 1: All keyframes consecutively (keep P-H3-Image loaded across cuts)
                 keyframe_paths: list[Path] = []
@@ -558,22 +624,31 @@ class SceneOrchestrator:
                     await self._run_worker("backend.workers.gen_image", img_args)
                     keyframe_paths.append(cut_kf)
 
-                # Stage 2: All 3s videos consecutively (keep pi-H3 2step loaded across cuts)
-                defer_anime_upscale = (
-                    settings.execution_mode == "comfyui"
-                    and settings.video_upscale_model == "realesr-animevideov3-x2"
+                # Stage 2: only the first new cut's 3s video. The scene is published right after its BGM so that
+                # a new room starts playing early; the remaining cuts follow and are swapped in while it plays.
+                upscale_script: Path | None = None
+                if settings.execution_mode == "comfyui" and settings.video_upscale_model == "realesr-animevideov3-x2":
+                    upscale_script = Path(REALESRGAN_VIDEO_SCRIPT) if REALESRGAN_VIDEO_SCRIPT else None
+                    if upscale_script is None or not upscale_script.exists():
+                        print(
+                            "[orchestrator] realesr-animevideov3-x2 selected but OSHI_REALESRGAN_SCRIPT "
+                            "is not set or missing; skipping upscale",
+                            flush=True,
+                        )
+                        upscale_script = None
+                comfy_upscale = (
+                    "none"
+                    if settings.video_upscale_model == "realesr-animevideov3-x2"
+                    else settings.video_upscale_model
                 )
-                video_paths: list[Path] = []
-                for g_idx, (slot, cut_act, cut_prompts, cut_kf) in enumerate(
-                    zip(slots, cut_actions, cut_prompts_list, keyframe_paths)
-                ):
+
+                async def make_video(g_idx: int, *, keep_loaded: bool) -> None:
+                    slot, cut_act, cut_prompts = slots[g_idx], cut_actions[g_idx], cut_prompts_list[g_idx]
+                    cut_kf = keyframe_paths[g_idx]
                     self.generation.step = "video"
-                    self.generation.progress = 0.28 + (0.36 * g_idx / n_gen)
                     self.generation.message = f"3秒動画 {g_idx + 1}/{n_gen} 生成中 ({cut_act.label})"
                     await self.broadcast_state("generation_progress")
-
-                    vid_name = video_files[slot]
-                    vid_path = scene_dir / vid_name
+                    vid_path = scene_dir / video_files[slot]
                     vid_args = [
                         "--mode",
                         settings.execution_mode,
@@ -594,7 +669,7 @@ class SceneOrchestrator:
                         "--height",
                         str(settings.video_height),
                         "--upscale-model",
-                        "none" if defer_anime_upscale else settings.video_upscale_model,
+                        comfy_upscale,
                         "--comfyui-url",
                         settings.comfyui_url,
                         "--comfyui-output-dir",
@@ -602,53 +677,25 @@ class SceneOrchestrator:
                         "--command-template",
                         settings.worker_commands.video_command,
                     ]
-                    if g_idx < n_gen - 1:
+                    # the external upscaler needs the VRAM, so ComfyUI frees it after every video in that case
+                    if keep_loaded and upscale_script is None:
                         vid_args.append("--no-free-vram")
                     await self._run_worker("backend.workers.gen_video", vid_args)
-                    video_paths.append(vid_path)
+                    if upscale_script is not None:
+                        self.generation.message = f"2倍アップスケール {g_idx + 1}/{n_gen} (realesr-animevideov3)"
+                        await self.broadcast_state("generation_progress")
+                        await self._upscale_video(upscale_script, vid_path)
 
-                # Stage 3: Lightweight realesr-animevideov3 2x upscale after ComfyUI VRAM is freed
-                if defer_anime_upscale:
-                    upscale_script = Path(REALESRGAN_VIDEO_SCRIPT) if REALESRGAN_VIDEO_SCRIPT else None
-                    if upscale_script is None or not upscale_script.exists():
-                        print(
-                            "[orchestrator] realesr-animevideov3-x2 selected but OSHI_REALESRGAN_SCRIPT "
-                            "is not set or missing; skipping upscale",
-                            flush=True,
-                        )
-                    else:
-                        for v_idx, vid_path in enumerate(video_paths):
-                            self.generation.step = "video"
-                            self.generation.progress = 0.65 + (0.12 * v_idx / n_gen)
-                            self.generation.message = f"2倍アップスケール {v_idx + 1}/{n_gen} (realesr-animevideov3)"
-                            await self.broadcast_state("generation_progress")
-                            raw_tmp = vid_path.with_suffix(".raw.mp4")
-                            vid_path.replace(raw_tmp)
-                            proc = await asyncio.create_subprocess_exec(
-                                sys.executable,
-                                "-X",
-                                "utf8",
-                                str(upscale_script),
-                                str(raw_tmp),
-                                "--scale",
-                                "2",
-                                "--output",
-                                str(vid_path),
-                                "--overwrite",
-                                cwd=str(BASE_DIR),
-                                stdout=asyncio.subprocess.PIPE,
-                                stderr=asyncio.subprocess.PIPE,
-                            )
-                            self._active_proc = proc
-                            try:
-                                out_b, err_b = await proc.communicate()
-                                if proc.returncode != 0 or not vid_path.exists():
-                                    raw_tmp.replace(vid_path)
-                                    err_txt = (err_b or out_b or b"").decode("utf-8", errors="replace")[-300:]
-                                    raise RuntimeError(f"upscale_video failed: {err_txt}")
-                                raw_tmp.unlink(missing_ok=True)
-                            finally:
-                                self._active_proc = None
+                self.generation.progress = 0.3
+                await make_video(0, keep_loaded=False)
+                if base is not None and self._swap_cut_live({base.scene_id}, slots[0], scene_dir, video_files[slots[0]]):
+                    # rolling: the scene on screen shows the new cut right away instead of after this song
+                    await self.broadcast_state("cut_swapped")
+                # cuts still to come play the first new cut until they are swapped in
+                for g_idx in range(1, n_gen):
+                    await asyncio.to_thread(
+                        shutil.copy2, scene_dir / video_files[slots[0]], scene_dir / video_files[slots[g_idx]]
+                    )
 
                 # Stage 4: Audio Gen Worker (YuE2 - 3-minute part BGM, instrumental or English vocal)
                 self.generation.step = "audio"
@@ -657,7 +704,7 @@ class SceneOrchestrator:
                 self.generation.message = f"パートBGM生成中 ({vocal_label} / YuE2)"
                 await self.broadcast_state("generation_progress")
 
-                audio_path = scene_dir / "bgm.wav"
+                audio_path = scene_dir / "bgm.flac"
                 lyrics_arg = ENGLISH_CHILL_LYRICS.get(time_slot, "") if settings.vocal_mode == "english_vocal" else ""
                 await self._run_worker(
                     "backend.workers.gen_audio",
@@ -704,7 +751,7 @@ class SceneOrchestrator:
                     files=SceneFiles(
                         keyframe="keyframe.png",
                         videos=video_files,
-                        audio="bgm.wav",
+                        audio="bgm.flac",
                     ),
                     audio_duration_sec=actual_duration,
                     is_favorite=False,
@@ -728,8 +775,16 @@ class SceneOrchestrator:
                 else:
                     self.next_scene = payload
 
-                protected = [s.scene_id for s in (self.current_scene, self.next_scene, self._last_generated) if s]
-                self.storage.prune_buffer(limit=settings.buffer_limit, protected_scene_ids=protected)
+                if n_gen > 1:
+                    self.generation.message = f"シーン再生準備OK・残りのカットを生成中 ({action.label})"
+                    await self.broadcast_state("scene_ready")
+
+                # Stage 5: remaining cuts of a new room, swapped in live (on screen, or still waiting as Slot B)
+                for g_idx in range(1, n_gen):
+                    self.generation.progress = 0.94 + 0.05 * g_idx / n_gen
+                    await make_video(g_idx, keep_loaded=g_idx < n_gen - 1)
+                    self._swap_cut_live({scene_id}, slots[g_idx], scene_dir, video_files[slots[g_idx]])
+                    await self.broadcast_state("cut_swapped")
 
                 self.generation.is_running = False
                 self.generation.step = "idle"
@@ -742,10 +797,11 @@ class SceneOrchestrator:
                 )
                 await self.broadcast_state("generation_completed")
 
-                # If this was the first scene (promoted to Slot A), immediately start pre-generating Slot B
+                # Slot B is empty when this scene went straight to Slot A, or when it already started playing
+                # while its remaining cuts were generated: start pre-generating the next one now.
                 if (
-                    promoted_to_current
-                    and user_state.playback_mode == "infinite"
+                    self.next_scene is None
+                    and self.storage.load_user_state().playback_mode == "infinite"
                     and settings.auto_generate_next
                 ):
                     self.schedule_next_generation(prefer_break=self.pomodoro.phase == "break", force=True)

@@ -107,7 +107,7 @@ export function SideDrawer({
       <div className="drawer-body">
         {tab === "favorites" && (
           <div className="drawer-section">
-            <div className="setting-label">再生モード（保存済み {state.buffer_scenes.length} シーン）</div>
+            <div className="setting-label">再生モード（保存済み {state.buffer_count} シーン）</div>
             <div className="mode-options">
               <button
                 type="button"
@@ -125,7 +125,7 @@ export function SideDrawer({
               <button
                 type="button"
                 className={`mode-option ${state.playback_mode === "library" ? "active" : ""}`}
-                disabled={busy || (state.buffer_scenes.length + state.favorites.length === 0)}
+                disabled={busy || (state.buffer_count + state.favorites.length === 0)}
                 onClick={async () => {
                   await api.setPlaybackMode("library");
                   await onRefresh();
@@ -480,23 +480,6 @@ export function SideDrawer({
               </div>
             </div>
 
-            <div className="setting-group">
-              <label className="setting-label">保存しておく生成シーンの数（ランダム再生用）</label>
-              <select
-                className="select-input"
-                value={state.user_state.settings.buffer_limit}
-                onChange={async (e) => {
-                  const n = Number(e.target.value);
-                  await api.patchSettings({ buffer_limit: n });
-                  await onRefresh();
-                  onToast(`保存数を ${n} シーンにしました（1シーン約40MB）。`);
-                }}
-              >
-                {[20, 40, 100, 200].map((n) => (
-                  <option key={n} value={n}>{n} シーン（約{Math.round((n * 40) / 1000 * 10) / 10}GB）</option>
-                ))}
-              </select>
-            </div>
           </div>
         )}
       </div>
