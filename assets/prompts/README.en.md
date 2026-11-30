@@ -65,7 +65,7 @@ Labels and the comments inside the axis files are written in Japanese, since the
 - No floating things (leaves, petals, clouds, rain, snow, twinkling stars) and no glittering light. They turn into leaves flying through the room, or dark smudges and sparkling spots in the sky.
 - Keep things that read as points of light out of the image prompts too (fairy lights, starry skies, a star projector, city bokeh, droplets on windows or glasses, a glass wind chime). In the video they start glittering (2026-11-30).
 - Do not mention wind (breeze etc.) in video prompts (it invites leaves blowing into the room).
-- The main cause of green leaves and specks of light drifting through the room was the video length, not the prompt. At 73 frames (3 s) they appeared in 20-50% of the videos whatever wording was removed; with the same keyframe, prompt and seed at 124 frames they were gone. Videos are never shorter than H3's trained minimum of 124 frames (2026-12-01).
+- The main cause of green leaves and specks of light drifting through the room was the video length, not the prompt. At 73 frames (3 s) they appeared in 20-50% of the videos whatever wording was removed; with the same keyframe, prompt and seed at 124 frames they were gone. Videos are never shorter than H3's trained minimum of 124 frames (2026-12-01). Even at 124 frames, setting Sol-Attn `extra_tokens` to 0 drew leaves on the floor in 1 of 3 seeds (none with 256 on the same seed), so `extra_tokens` stays at 256. 124 frames with 256 has not been shown to never produce them (2026-12-01).
 
 ## After adding a part
 
