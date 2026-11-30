@@ -226,6 +226,47 @@ def test_rolling_cuts_replace_one_cut_per_scene(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
+def test_stopped_generation_placeholders_are_regenerated(tmp_path: Path) -> None:
+    """A new room shut down before its 2nd/3rd videos keeps copies of the 1st; the next start makes them."""
+    from backend.orchestrator import _cut_video_prompt, _placeholder_slots
+
+    storage = _make_storage(tmp_path)
+    state = storage.load_user_state()
+    state.settings.execution_mode = "mock"
+    state.settings.video_loop_variants = 3
+    state.settings.video_duration_sec = 2.0
+    state.settings.mock_audio_duration_sec = 8.0
+    state.settings.auto_generate_next = False
+    storage.save_user_state(state)
+
+    async def _run() -> None:
+        first = SceneOrchestrator(storage)
+        await first.startup(auto_trigger=False)
+        await first._run_pipeline(forced_time_slot="evening")
+        scene = first.current_scene
+        d = storage.buffer_dir / scene.scene_id
+        assert _placeholder_slots(d, scene.files.videos) == []
+        # the stored prompt of cut 1 is what the rebuilt prompt gives, so cuts 2 and 3 are rebuilt the same way
+        assert _cut_video_prompt(scene, 0) == scene.prompts.video
+        # what a shutdown during Stage 5 leaves behind
+        for v in scene.files.videos[1:]:
+            (d / v).write_bytes((d / scene.files.videos[0]).read_bytes())
+        assert _placeholder_slots(d, scene.files.videos) == [1, 2]
+
+        second = SceneOrchestrator(storage)  # app restarted
+        await second.startup(auto_trigger=False)
+        assert second.current_scene.scene_id == scene.scene_id
+        await second._repair_placeholder_cuts(storage.load_user_state().settings)
+        assert _placeholder_slots(d, scene.files.videos) == []
+        assert len({(d / v).read_bytes() for v in scene.files.videos}) == 3
+        assert not list(d.glob("*.repair*"))
+        # the repaired cuts on screen are reloaded by the browser
+        urls = second.current_scene.video_urls
+        assert "?v=" not in urls[0] and all("?v=" in u for u in urls[1:])
+
+    asyncio.run(_run())
+
+
 def test_fastapi_endpoints(tmp_path: Path) -> None:
     storage = _make_storage(tmp_path)
     state = storage.load_user_state()

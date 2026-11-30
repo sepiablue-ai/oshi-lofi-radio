@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import filecmp
 import random
 import json
 import os
@@ -30,6 +31,8 @@ from backend.models import (
 )
 from backend.preset_generator import ensure_default_preset
 from backend.prompt_parts import (
+    PARTS,
+    PROP_AXIS,
     DrawContext,
     PromptPart,
     draw_cut_parts,
@@ -51,6 +54,42 @@ from backend.storage import StorageManager
 def _keyframe_name(slot: int) -> str:
     """Keyframe file of cut ``slot`` (cut 0's keyframe is the scene poster)."""
     return "keyframe.png" if slot == 0 else f"keyframe_{slot + 1:02d}.png"
+
+
+def _placeholder_slots(scene_dir: Path, videos: list[str]) -> list[int]:
+    """Cuts whose video is still a byte-identical copy of an earlier cut of the same scene.
+
+    A new room plays its first cut in every slot until the other cuts are made; a generation stopped in
+    between (app shutdown, error) leaves those copies in the saved scene (user report 2026-11-30).
+    """
+    out: list[int] = []
+    paths = [scene_dir / v for v in videos]
+    for i, path in enumerate(paths):
+        if not path.is_file():
+            continue
+        size = path.stat().st_size
+        for earlier in paths[:i]:
+            if earlier.is_file() and earlier.stat().st_size == size and filecmp.cmp(earlier, path, shallow=False):
+                out.append(i)
+                break
+    return out
+
+
+def _cut_video_prompt(scene: SceneMeta, slot: int) -> str | None:
+    """Rebuild the video prompt of cut ``slot`` from the part ids the scene recorded (None if it cannot)."""
+    if slot >= len(scene.cut_parts):
+        return None
+    ids = {**scene.scene_parts, **scene.cut_parts[slot]}
+    parts: dict[str, PromptPart] = {}
+    for key, part_id in ids.items():
+        axis = PROP_AXIS if key.startswith("prop") else key
+        part = next((p for p in PARTS.get(axis, []) if p.id == part_id), None)
+        if part is not None:
+            parts[key] = part
+    action = ACTIONS_BY_ID.get(ids.get("pose", ""))
+    if action is None:
+        return None
+    return build_scene_prompts(time_slot=scene.time_slot, action=action, parts=parts).video
 
 
 def _link_or_copy(src: Path, dst: Path) -> None:
@@ -659,6 +698,61 @@ class SceneOrchestrator:
             await self.broadcast_state("generation_progress")
             await self._upscale_video(upscale_script, out)
 
+    async def _repair_placeholder_cuts(self, settings: AppSettings) -> None:
+        """Generate the cuts that a stopped generation left as copies of the first cut (see _placeholder_slots).
+
+        Runs before the next scene is made. Each video is written to a temporary file and then moved over the
+        copy, so a later scene that hard-linked the copy keeps its own file (it is repaired on its own).
+        """
+        jobs: list[tuple[str, Path, str, int, str]] = []
+        for source in ("buffer", "favorite"):
+            root = self.storage._root_for_source(source)
+            for scene in self.storage.list_scenes(source):
+                scene_dir = root / scene.scene_id
+                for slot in await asyncio.to_thread(_placeholder_slots, scene_dir, scene.files.videos):
+                    prompt = _cut_video_prompt(scene, slot)
+                    if prompt and (scene_dir / _keyframe_name(slot)).exists():
+                        jobs.append((source, scene_dir, scene.files.videos[slot], slot, prompt))
+        if not jobs:
+            return
+        upscale = self._upscale_plan(settings)
+        self.generation.is_running = True
+        self.generation.last_error = None
+        for n, (source, scene_dir, video_name, slot, prompt) in enumerate(jobs):
+            self.generation.progress = 0.05 * n / len(jobs)
+            self.generation.message = f"途中で止まったカットを作り直し中 {n + 1}/{len(jobs)}"
+            out = scene_dir / video_name
+            tmp = out.with_name(f"{out.stem}.repair{out.suffix}")
+            try:
+                await self._gen_video(
+                    settings,
+                    keyframe=scene_dir / _keyframe_name(slot),
+                    prompt=prompt,
+                    out=tmp,
+                    slot=slot,
+                    keep_loaded=n < len(jobs) - 1,
+                    upscale=upscale,
+                )
+                await asyncio.to_thread(os.replace, tmp, out)
+            finally:
+                await asyncio.to_thread(tmp.unlink, missing_ok=True)
+            await self._show_repaired_cut(source, scene_dir.name, video_name)
+
+    async def _show_repaired_cut(self, source: str, scene_id: str, video_name: str) -> None:
+        """Make the browser reload a repaired cut that is on screen (same file name, new content)."""
+        scene = self.current_scene
+        if scene is None:
+            return
+        prefix = f"{self.storage._url_prefix_for_source(source)}/{scene_id}/{video_name}"
+        urls = list(scene.video_urls)
+        hit = [i for i, u in enumerate(urls) if u.split("?", 1)[0] == prefix]
+        if not hit:
+            return
+        for i in hit:
+            urls[i] = f"{prefix}?v={time.time_ns()}"
+        self.current_scene = scene.model_copy(update={"video_urls": urls})
+        await self.broadcast_state("cut_swapped", {"slot": hit[0]})
+
     async def _run_pipeline(
         self,
         *,
@@ -668,6 +762,13 @@ class SceneOrchestrator:
         async with self._vram_lock:
             user_state = self.storage.load_user_state()
             settings = user_state.settings
+            try:
+                await self._repair_placeholder_cuts(settings)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # the copies stay playable; the repair is tried again before the next scene
+                print(f"[orchestrator] repairing placeholder cuts failed: {exc}", flush=True)
             time_slot = forced_time_slot or resolve_time_slot(override=settings.time_slot_override)
             rng = random.Random()
             variants = max(1, settings.video_loop_variants)
