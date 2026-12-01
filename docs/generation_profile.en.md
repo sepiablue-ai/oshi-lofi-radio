@@ -1,9 +1,9 @@
-# Measured generation time per part, and notes (2026-11-29)
+# Generation benchmarks and notes (2026-11-29 to 2026-12-01)
 
 [日本語](generation_profile.md) | English
 
 Environment: RTX 4070 12GB (GPU 0 only), local ComfyUI on Windows (`--disable-pinned-memory`).
-One part of an evening scene was run with the same workers (`backend.workers.gen_*`) and the same arguments as the app.
+The first measurements used the workers (`backend.workers.gen_*`) and settings from November 29 to generate one part of an evening scene. The “One video per song” section records measurements of the current pipeline.
 
 ## Time per stage (models already loaded)
 

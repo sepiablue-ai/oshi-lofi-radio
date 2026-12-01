@@ -55,7 +55,7 @@ To dedicate the GPU (VRAM) to one generation at a time, the **playback frontend*
   * **Loop video**: `pi-H3` 2-step (MiniMax H3 `fl2va` + pi-Flow adapter, `BlockSparseAttention`, VAE decode, 124 frames at 24 fps)
   * **BGM**: `YuE2` (INT8, writes an ABC score first and then renders it; instrumental by default, English vocals optional)
 * **Media**: FFmpeg / ffprobe (mock video and audio, reading audio length)
-* **Execution modes**: `mock` (placeholders made on the CPU; default), `comfyui` (real generation), `command` (your own commands)
+* **Execution modes**: `comfyui` (real generation, the first-run default with the Windows launcher), `mock` (CPU-generated placeholders, the default when running the backend directly), `command` (your own commands)
 
 ---
 
@@ -79,10 +79,10 @@ Loading image, video and music models into VRAM at the same time does not fit, s
 ### 3.3 What one generation makes
 One generation makes **exactly the next song (BGM) and one video**. Several cuts are never made at once: a 124-frame video takes about 96 s, and within one song (about 3 min) there is time for the BGM and one video only ([generation_profile.en.md](generation_profile.en.md)).
 
-* **Order**: BGM → the scene is saved and can play as the next song → keyframe → video → it replaces the oldest cut on screen.
+* **Order**: BGM → keyframe → video. If an existing cut can carry over, the scene is saved and can play as soon as its BGM is ready. The new video replaces a cut on screen as soon as it is ready.
 * **Drawn again for every song**: season, weather and the music parts per song; location, decor, props, framing, pose and motion per new cut. Nothing is kept fixed over several songs. Season, weather and music avoid the previous song's parts; location, decor, framing and pose avoid those of the other cuts still on screen.
 * **Scene folder**: the BGM, the new cut, and the newest cuts of the previous song that are shown with it (hard links, or copies if linking fails). Videos are stored oldest first as `loop_01.mp4`, `loop_02.mp4`, ... Replaying a saved scene shows the cuts that were on screen with its song.
-* **The very first song**: with no saved scene at all, the scene is saved once its video is done (there is no earlier cut to show yet).
+* **When no cut can carry over**: the scene is saved after its new video is ready. This applies on first launch with no saved scenes and when the number of cuts is set to one.
 
 ---
 
@@ -97,7 +97,7 @@ The backend holds the "scene now playing" (`Slot A`) and the "next song's scene"
 
 ### 4.2 Changing songs
 * The BGM fades out over the last 3 seconds of the song (`fade_out_lead_sec`) and the next song's scene starts.
-* The BGM is made first and the next song's scene is published, then the keyframe and video are made and put into the pool. The new cut is added to the scene's record (`files.videos` and `cut_parts`) only once its video is done, so a stop in between never mixes up record and video.
+* When a scene can play ahead of its new video, the new cut is added to its record (`files.videos` and `cut_parts`) once the video is ready. This keeps the record and files in sync if generation stops midway.
 * No other extra cuts are made; the GPU waits until the song ends. When the song changes, generation of the following song starts.
 * With several tabs open, one song end advances only once (the client tells the server which song ended).
 
@@ -109,6 +109,11 @@ The backend holds the "scene now playing" (`Slot A`) and the "next song's scene"
 * At startup, folders of generations stopped midway (no `scene_meta.json`) are deleted. Playback then starts from the newest saved scene of the current time of day, and the next generation adds one new cut to its cuts. With no scenes at all, the app waits until the first scene (BGM + one video) is ready.
 * Generation runs only while a browser tab is open. It stops 60 seconds after the last tab closes and resumes when a tab opens again.
 * The power button in the UI quits the app. If the launcher started ComfyUI, it is stopped too; a ComfyUI that was already running is left running and only its VRAM is freed.
+
+### 4.5 Playback interface
+* The interface supports Japanese and English. It uses the browser's preferred language on first use and saves manual selections in the browser.
+* While BGM plays with both the drawer and the prompt panel closed, the top and bottom controls fade out completely after 3.2 seconds of inactivity. Moving the mouse or pressing on the screen brings them back.
+* Progress and remaining time are estimates based on each generation stage's expected duration and elapsed time.
 
 ---
 
