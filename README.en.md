@@ -7,6 +7,10 @@ While one song plays, ComfyUI makes the next song (BGM) and new cuts (keyframe i
 
 See [docs/design.en.md](docs/design.en.md) for the design and behavior, and [docs/generation_profile.en.md](docs/generation_profile.en.md) for measured generation times.
 
+## Demo video
+
+https://github.com/user-attachments/assets/1c2f3b95-67ee-4695-9913-a065ec23e22c
+
 ## Setup on Windows (ComfyUI GPU generation)
 
 ### Requirements
@@ -122,6 +126,8 @@ While generating, a 「止める」 (Stop) button appears at the top right. It s
 
 You can change the character image, the time of day (auto / morning / daytime / evening / night), the generation engine mode, the video resolution, BGM vocals (instrumental / English vocals), the song length (90 / 180 / 200 / 240 s, default 200 s) and the number of cuts on screen (1–3, default 3), the video upscaler, automatic generation ahead on/off, and manual start/stop of generation. Settings are saved in `data/user_state.json`.
 
+The interface is available in Japanese and English. On first use it opens in Japanese if your browser prefers Japanese, and in English otherwise. You can switch languages in the settings drawer. Your choice is saved in the browser.
+
 YuE2 songs do not match the requested length exactly and vary from song to song (roughly 160–210 s for 200 s).
 
 ### Quit
@@ -160,8 +166,9 @@ Launch with **`start_oshi_lofi_lan.bat`** instead of `start_oshi_lofi.bat` (it o
 ## Features
 
 - **Video pool**: the screen holds three 5-second loop videos (1–3 in the settings) and moves to the next cut every 30 seconds with a 1.5-second crossfade. A newly generated cut replaces the oldest one right away, even in the middle of a song.
-- **Generation ahead, one song at a time**: while a song plays, the next song's BGM (`YuE2`) is made first so the next song is ready, then one new cut (it goes on screen when done). The BGM fades out over the last 3 seconds of the song and the next song starts. The video pool carries on across songs.
+- **Generation ahead, one song at a time**: while a song plays, the app makes the next BGM (`YuE2`) and then one new cut. The next song can play as soon as its BGM is ready if it can reuse an existing cut. On first launch or with one cut on screen, it waits for the new cut. The BGM fades out over the last 3 seconds before the next song starts.
 - **One video per song**: within one song, only the next song (BGM) and one video are made. Season, weather, music, pose and the rest are drawn again for every song.
+- **Auto-hide controls**: during playback, with the drawer and prompt panel closed, the top and bottom controls fade out completely after 3.2 seconds of inactivity. Move the mouse or tap the screen to show them again.
 - **When generation falls behind**: if the next song is not ready when a song ends, a random saved scene's song plays instead (the video keeps the newest cuts). With no saved scenes, the same song repeats.
 - **Serial subprocess workers**: `gen_image.py` (`P-H3-Image`), `gen_video.py` (`pi-H3 / fl2va`, with the same first and last frame) and `gen_audio.py` (`YuE2`) each run as their own subprocess, one at a time, so they never compete for VRAM.
 - **Time of day**: following the OS clock (morning 5–10, daytime 11–16, evening 17–19, night 20–4) or a manual choice, the light, the mood and the major/minor tendency of the music change.
@@ -183,7 +190,7 @@ Launch with **`start_oshi_lofi_lan.bat`** instead of `start_oshi_lofi.bat` (it o
 | `assets/presets/` | no | Optional preset scenes (none are created at startup) |
 | `docs/` | yes | Design document and measured generation times |
 | `tests/` | yes | Tests that run on the CPU only |
-| `start_oshi_lofi.bat` / `local_settings.example.bat` | yes | Launcher and a sample of per-PC settings |
+| `start_oshi_lofi.bat` / `start_oshi_lofi_lan.bat` / `local_settings.example.bat` | yes | Local and LAN launchers, plus a sample of per-PC settings |
 | `local_settings.bat` | no | Per-PC settings (copy it from the sample) |
 | `data/` | no | Generated scenes (`buffer/`), favorites (`favorites/`), app state (`user_state.json`) |
 | `tmp/` | no | Scratch files for experiments |
@@ -194,7 +201,7 @@ Generated scenes stay in `data/buffer/` and are never deleted automatically (the
 ## Tests (CPU only)
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -v
+.\.venv\Scripts\python.exe -m pytest -v tests
 ```
 
 To use the frontend dev server, run `npm.cmd run dev` in `frontend`. It starts at `http://127.0.0.1:5173` and proxies `/api`, `/media` and `/ws` to `127.0.0.1:8000`.
