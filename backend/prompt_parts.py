@@ -1,8 +1,8 @@
 """Combinatorial prompt parts loaded from assets/prompts/*.md.
 
 Each axis file lists parts as ``## part_id`` sections with ``- key: value`` lines.
-Scene-level axes (the "world": season, weather) are kept while a room rolls on; everything else, including
-where she sits, the decor and the props, is drawn per cut so the three cuts on screen look different.
+Everything is drawn again for every song: season, weather and music for the song, and where she sits, the
+decor, the props, pose and framing for its one new cut (avoiding those of the other cuts on screen).
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ CUT_SETTING_AXES: tuple[str, ...] = ("location", "decor")  # drawn per cut befor
 CUT_AXES: tuple[str, ...] = ("pose", "framing", "motion")  # drawn per cut after the props
 PROP_AXIS = "props"  # table props: 1-2 drawn per cut, stored as prop1, prop2
 PROPS_PER_SCENE: tuple[int, ...] = (1, 2)
-# Music is drawn per song (not per room): genre, lead instrument, rhythm section
+# Music is drawn per song: genre, lead instrument, rhythm section
 MUSIC_AXES: tuple[str, ...] = ("music_genre", "music_lead", "music_backing", "music_rhythm")
 ALL_AXES: tuple[str, ...] = SCENE_AXES + CUT_SETTING_AXES + (PROP_AXIS,) + CUT_AXES + MUSIC_AXES
 
@@ -165,9 +165,9 @@ def draw_scene_parts(
     *,
     avoid: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, PromptPart], DrawContext]:
-    """Draw the world shared by the cuts of a room (season, weather).
+    """Draw the season and weather of one song.
 
-    ``avoid`` maps axis -> part id to avoid repeating (e.g. the previous room).
+    ``avoid`` maps axis -> part id to avoid repeating (e.g. the previous song's).
     """
     rng = rng or random.Random()
     ctx = DrawContext.base(time_slot)
@@ -177,26 +177,6 @@ def draw_scene_parts(
         part = draw_part(axis, ctx, rng, avoid_ids=avoid_ids)
         if part:
             chosen[axis] = part
-    return chosen, ctx
-
-
-def rebuild_scene_parts(
-    time_slot: str,
-    part_ids: Mapping[str, str],
-) -> tuple[dict[str, PromptPart], DrawContext] | None:
-    """Rebuild the world of an earlier scene from its part ids, or None if any part no longer applies.
-
-    Only the scene axes are rebuilt: older scenes also stored location / decor / props here, which are now
-    drawn per cut.
-    """
-    ctx = DrawContext.base(time_slot)
-    chosen: dict[str, PromptPart] = {}
-    for key in (a for a in SCENE_AXES if a in part_ids):
-        part = next((p for p in PARTS.get(key, []) if p.id == part_ids[key]), None)
-        if part is None or not ctx.allows(part):
-            return None
-        ctx.add(part)
-        chosen[key] = part
     return chosen, ctx
 
 

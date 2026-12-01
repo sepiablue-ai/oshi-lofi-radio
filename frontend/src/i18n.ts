@@ -29,6 +29,8 @@ const messages = {
   fallbackPlaying: { ja: "次のシーンを生成中のため、保存済みのシーンを再生しています。", en: "Playing a saved scene while the next one is being generated." },
   disconnected: { ja: "サーバー未接続（再接続待機中）", en: "Disconnected. Reconnecting…" },
   progressPercent: { ja: "{status}（{percent}%）", en: "{status} ({percent}%)" },
+  progressRemaining: { ja: "{status}（{percent}%・残り約{time}）", en: "{status} ({percent}% · about {time} left)" },
+  progressAlmostDone: { ja: "{status}（{percent}%・まもなく完了）", en: "{status} ({percent}% · almost done)" },
   stopGpu: { ja: "GPUでの生成を止める", en: "Stop GPU generation" },
   stop: { ja: "止める", en: "Stop" },
   switchedToLibrary: { ja: "生成を止めて保存済みのランダム再生に切り替えました。再開するには、左上の再生モードから「新しく生成（GPU）」を選びます。", en: "Generation stopped. To resume, select Generate live (GPU) in the playback menu." },
@@ -105,14 +107,14 @@ const messages = {
   vocalInstrumental: { ja: "歌なし（作業向け）", en: "Instrumental (for focus)" },
   vocalEnglish: { ja: "英語ボーカル（チルポップ）", en: "English vocals (chill pop)" },
   vocalsChanged: { ja: "BGMのボーカル設定を変更しました。", en: "Vocal setting updated." },
-  trackStructure: { ja: "曲の長さとカット数", en: "Track length and number of cuts" },
+  trackStructure: { ja: "曲の長さと画面のカット数", en: "Track length and cuts on screen" },
   trackLength: { ja: "曲の長さ", en: "Track length" },
-  cutsPerTrack: { ja: "1曲あたりのカット数", en: "Cuts per track" },
+  cutsPerTrack: { ja: "画面のカット数（1曲ごとに1つ入れ替え）", en: "Cuts on screen (one is replaced per track)" },
   durationChanged: { ja: "曲の長さを {count} 秒に変更しました。", en: "Track length set to {count} seconds." },
   optionDefault: { ja: "{option}（標準）", en: "{option} (default)" },
-  cutsChanged: { ja: "1曲あたり {count} カットに設定しました。", en: "Cuts per track set to {count}." },
-  oneCut: { ja: "1カット / 曲", en: "1 cut per track" },
-  multipleCuts: { ja: "{count}カット / 曲", en: "{count} cuts per track" },
+  cutsChanged: { ja: "画面のカット数を {count} にしました。", en: "Cuts on screen set to {count}." },
+  oneCut: { ja: "1カット", en: "1 cut" },
+  multipleCuts: { ja: "{count}カット", en: "{count} cuts" },
   upscaler: { ja: "動画アップスケーラ", en: "Video upscaler" },
   upscalerChanged: { ja: "動画アップスケーラを変更しました。", en: "Video upscaler updated." },
   upscaleAnime: { ja: "realesr-animevideov3（2倍・軽量アニメ向け）", en: "realesr-animevideov3 (2×, lightweight anime)" },
@@ -136,18 +138,15 @@ const messages = {
   generation_unwatched: { ja: "ブラウザが閉じられたので生成を止めました。", en: "Generation stopped because the app was closed." },
   generation_cancelled: { ja: "生成を止めました。", en: "Generation stopped." },
   generation_upscale: { ja: "2倍アップスケール中（realesr-animevideov3）", en: "Upscaling to 2× (realesr-animevideov3)" },
-  generation_repair: { ja: "途中で止まったカットを作り直し中（{index}/{count}）", en: "Regenerating interrupted cut ({index}/{count})" },
-  generation_image: { ja: "基準絵 {index}/{count} を生成中（{action}）", en: "Generating keyframe {index}/{count} ({action})" },
-  generation_video: { ja: "動画 {index}/{count} を生成中（{action}）", en: "Generating video {index}/{count} ({action})" },
+  generation_image: { ja: "次の曲の基準絵を生成中（{action}）", en: "Generating the next keyframe ({action})" },
+  generation_video: { ja: "次の曲の動画を生成中（{action}）", en: "Generating the next video ({action})" },
   generation_audio: { ja: "BGMを生成中（{vocal} / YuE2）", en: "Generating music ({vocal} / YuE2)" },
   generation_finalizing: { ja: "シーンを保存中", en: "Saving scene" },
-  generation_next_cuts: { ja: "次の曲の準備完了・新しいカットを生成中（{action}）", en: "Next track ready. Generating new cuts ({action})" },
-  generation_remaining_cuts: { ja: "再生準備完了・残りのカットを生成中（{action}）", en: "Ready to play. Generating remaining cuts ({action})" },
   generation_first_ready: { ja: "最初のシーンの再生準備完了（{action}）", en: "First scene ready to play ({action})" },
   generation_next_ready: { ja: "次のシーンの準備完了（{action}）", en: "Next scene ready ({action})" },
   generation_error: { ja: "生成に失敗しました。", en: "Generation failed." },
   step_idle: { ja: "生成中", en: "Generating" },
-  step_image: { ja: "基準絵を生成中", en: "Generating keyframes" },
+  step_image: { ja: "基準絵を生成中", en: "Generating keyframe" },
   step_video: { ja: "動画を生成中", en: "Generating video" },
   step_audio: { ja: "BGMを生成中", en: "Generating music" },
   step_finalizing: { ja: "シーンを保存中", en: "Saving scene" },
@@ -211,4 +210,10 @@ export function generationLabel(status: GenerationStatus, labels: PromptLabels, 
   if (params.vocal) params.vocal = t(params.vocal === "english_vocal" ? "englishVocal" : "instrumental");
   const text = t(`generation_${status.message_key}`, params);
   return status.message_key === "error" && status.last_error ? `${text} ${status.last_error}` : text;
+}
+
+/** "about 2 min" / "about 40 sec" for the time left of a generation. */
+export function formatRemaining(sec: number, t: Translate): string {
+  if (sec < 60) return t("seconds", { count: Math.max(10, Math.round(sec / 10) * 10) });
+  return t("minutes", { count: Math.ceil(sec / 60) });
 }

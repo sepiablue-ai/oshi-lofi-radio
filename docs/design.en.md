@@ -22,7 +22,7 @@ To dedicate the GPU (VRAM) to one generation at a time, the **playback frontend*
 ```text
 +-------------------------------------------------------------------+
 |                        Frontend (Player UI)                       |
-|  - Crossfades between 3 cuts every 30 s                           |
+|  - Crossfades between the cuts on screen (3) every 30 s           |
 |  - BGM playback (fades out over the last 3 s, then next song)     |
 |  - Playback modes, favorites, Pomodoro, settings drawer           |
 +---------------------------------+---------------------------------+
@@ -30,8 +30,8 @@ To dedicate the GPU (VRAM) to one generation at a time, the **playback frontend*
 +---------------------------------v---------------------------------+
 |                 Backend (Orchestrator & API Server)               |
 |  - Scene now playing (Slot A) and next song's scene (Slot B)      |
-|  - Video pool (the 3 cuts on screen) and live swaps               |
-|  - Combining prompt parts (time of day, room, cut, song)          |
+|  - Video pool (cuts on screen): one new cut per song              |
+|  - Combining prompt parts (time of day, cut, song)                |
 |  - Runs generation tasks strictly one at a time (VRAM lock)       |
 +---------+-----------------------+-----------------------+---------+
           | separate subprocesses |                       |
@@ -76,28 +76,28 @@ Loading image, video and music models into VRAM at the same time does not fit, s
 * While the same model is used repeatedly (e.g. the keyframes of one scene), it stays loaded in ComfyUI; after the last use it is released with ComfyUI's `/free`.
 * When generation is stopped (the Stop button, switching to a mode that does not use the GPU, quitting), the worker is stopped, ComfyUI's queue is cleared and the running prompt is interrupted.
 
-### 3.3 Making cuts (rooms that carry on)
-One part (one song) has three cuts (`video_loop_variants`, default 3). Remaking all three cuts for every song does not fit within one song ([generation_profile.en.md](generation_profile.en.md)), so:
+### 3.3 What one generation makes
+One generation makes **exactly the next song (BGM) and one video**. Several cuts are never made at once: a 124-frame video takes about 96 s, and within one song (about 3 min) there is time for the BGM and one video only ([generation_profile.en.md](generation_profile.en.md)).
 
-* **Carrying the room on**: if the time of day and the character are the same as the previous generated scene, the season and weather are kept and only one of the three slots gets a new cut (D,B,C → D,E,C → D,E,F). The other cuts are hard-linked (or copied if linking fails) into the new scene's folder.
-* **New room**: once all three slots have been replaced, or when the time of day or the character changes, three cuts are made with a new season and weather.
-* **Order for a new room**: three keyframes → first cut's video → BGM → the scene is saved and becomes playable → the other two videos are swapped in as they finish. Until then, the first cut's video stands in for them.
-* **What changes per cut**: location, decor, props, framing, pose and motion are drawn per cut. Location, decor, framing and pose avoid those of the other cuts on screen.
+* **Order**: BGM → the scene is saved and can play as the next song → keyframe → video → it replaces the oldest cut on screen.
+* **Drawn again for every song**: season, weather and the music parts per song; location, decor, props, framing, pose and motion per new cut. Nothing is kept fixed over several songs. Season, weather and music avoid the previous song's parts; location, decor, framing and pose avoid those of the other cuts still on screen.
+* **Scene folder**: the BGM, the new cut, and the newest cuts of the previous song that are shown with it (hard links, or copies if linking fails). Videos are stored oldest first as `loop_01.mp4`, `loop_02.mp4`, ... Replaying a saved scene shows the cuts that were on screen with its song.
+* **The very first song**: with no saved scene at all, the scene is saved once its video is done (there is no earlier cut to show yet).
 
 ---
 
 ## 4. Playback control
 
 ### 4.1 Scenes and the video pool
-The backend holds the "scene now playing" (`Slot A`) and the "next song's scene" (`Slot B`). Separately, the three cuts on screen are handled as the **video pool**.
+The backend holds the "scene now playing" (`Slot A`) and the "next song's scene" (`Slot B`). Separately, the cuts on screen (`video_loop_variants`, default 3) are handled as the **video pool**.
 
-* When a new cut is ready, it replaces the oldest cut in the pool right away (even mid-song). The browser is notified over WebSocket.
+* When a new cut is ready, it replaces the oldest cut in the pool right away (even mid-song). While the pool has fewer cuts than the setting, the cut is added instead. The browser is notified over WebSocket.
 * When the next song starts, the pool is not reset to that scene's cuts; it keeps the newest cuts.
 * The player loops the video and every 30 seconds crossfades to the next cut over 1.5 s. A swapped-in cut is shown at once, and the 30-second rotation continues from it.
 
 ### 4.2 Changing songs
 * The BGM fades out over the last 3 seconds of the song (`fade_out_lead_sec`) and the next song's scene starts.
-* For a song that adds one new cut, the BGM is made first and the next song's scene is published (the new cut's slot keeps the previous cut), then the keyframe and video are made and put into the pool. A 124-frame video takes about 96 s, and a cut plus BGM in a row does not fit in a short song. `cut_parts` is rewritten only once the video is done, so a stop in between never mixes up record and video.
+* The BGM is made first and the next song's scene is published, then the keyframe and video are made and put into the pool. The new cut is added to the scene's record (`files.videos` and `cut_parts`) only once its video is done, so a stop in between never mixes up record and video.
 * No other extra cuts are made; the GPU waits until the song ends. When the song changes, generation of the following song starts.
 * With several tabs open, one song end advances only once (the client tells the server which song ended).
 
@@ -106,7 +106,7 @@ The backend holds the "scene now playing" (`Slot A`) and the "next song's scene"
 * With no saved scenes, the same song repeats with a fade-in.
 
 ### 4.4 Startup and shutdown
-* At startup, folders of generations stopped midway (no `scene_meta.json`) are deleted. Playback then starts from the newest saved scene of the current time of day, and generation continues its room. With no scenes at all, the app waits until the first scene (first cut + BGM) is ready.
+* At startup, folders of generations stopped midway (no `scene_meta.json`) are deleted. Playback then starts from the newest saved scene of the current time of day, and the next generation adds one new cut to its cuts. With no scenes at all, the app waits until the first scene (BGM + one video) is ready.
 * Generation runs only while a browser tab is open. It stops 60 seconds after the last tab closes and resumes when a tab opens again.
 * The power button in the UI quits the app. If the launcher started ComfyUI, it is stopped too; a ComfyUI that was already running is left running and only its VRAM is freed.
 
@@ -131,14 +131,14 @@ Scenes are built from the parts in `assets/prompts/*.md` (format: [assets/prompt
 
 | Drawn per | Axes |
 | :--- | :--- |
-| room (shared by the 3 cuts) | season, weather |
-| cut | location, decor, props (1–2), pose, framing, motion |
-| song | genre (tempo, major/minor), lead instrument, backing, rhythm |
+| song (look) | season, weather |
+| new cut | location, decor, props (1–2), pose, framing, motion |
+| song (music) | genre (tempo, major/minor), lead instrument, backing, rhythm |
 
-Music parts are drawn again for every song, even in the same room, avoiding the previous song's parts. The score (key, chord progression, melody, rhythm) is also randomized per song.
+Music parts are drawn again for every song too, avoiding the previous song's parts. The score (key, chord progression, melody, rhythm) is also randomized per song.
 
 ### 5.3 Notes on video prompts
-* No floating or falling motions (leaves, petals, clouds, rain, snow, twinkling stars) and no glittering light (they turned into leaves flying through the room, dark smudges in the sky and sparkling spots).
+* No floating or falling motions (leaves, petals, clouds, rain, snow, twinkling stars) and no glittering light (they turned into leaves flying around indoors, dark smudges in the sky and sparkling spots).
 * The gaze is not fixed; it stays as in the first frame. No large motions.
 
 ---
@@ -211,7 +211,7 @@ A scene is one folder, `data/buffer/<scene_id>/`.
   "audio_duration_sec": 203.12,
   "is_favorite": false,
   "source": "buffer",
-  "action_label": "(display name of the pose and room, in Japanese)",
+  "action_label": "(display name of the pose, season, weather and location, in Japanese)",
   "time_slot_label": "朝 (Morning)",
   "is_break_scene": false,
   "is_rare": false,
@@ -221,30 +221,29 @@ A scene is one folder, `data/buffer/<scene_id>/`.
     "music_backing": "string_section", "music_rhythm": "finger_snaps"
   },
   "cut_parts": [
-    {"location": "study_desk", "decor": "bookshelf", "prop1": "macarons", "prop2": "warm_desk_lamp",
-     "pose": "turning_pages", "framing": "over_table", "motion": "hair_sway"},
     {"location": "bed_lap_desk", "decor": "plant_shelf", "prop1": "small_radio",
      "pose": "writing_notebook", "framing": "wide_room", "motion": "hair_sway"},
     {"location": "kitchen_counter", "decor": "woven_tapestry", "prop1": "iced_drink",
-     "pose": "planner_stickers", "framing": "three_quarter", "motion": "hair_sway"}
+     "pose": "planner_stickers", "framing": "three_quarter", "motion": "hair_sway"},
+    {"location": "study_desk", "decor": "bookshelf", "prop1": "macarons", "prop2": "warm_desk_lamp",
+     "pose": "turning_pages", "framing": "over_table", "motion": "hair_sway"}
   ],
   "parts_summary": "(display names of season, weather and location)",
-  "character": "(character image file name without extension)",
-  "roll_count": 1
+  "character": "(character image file name without extension)"
 }
 ```
 
-`roll_count` is how many times a cut of the room has been replaced (0 = new room). When it reaches `video_loop_variants`, the next scene is a new room.
+`files.videos` and `cut_parts` are oldest first. The last one is the cut made with this song; the ones before it were carried over from the previous song. The season and weather in `scene_parts` are those of the cut made with this song.
 
 ### 7.4 Storage
 * Scenes in `data/buffer/` are never deleted automatically (the random replay mode uses them). Delete them by hand if disk space runs low.
-* Carried-over cuts are hard links, so the same video is not stored twice.
+* Cuts carried over from the previous song are hard links, so the same video is not stored twice.
 * Results are moved out of ComfyUI's output folder; no copy is left there.
-* Folders of stopped generations are deleted at startup and when generation is stopped.
+* Folders of generations stopped before their BGM was saved (no `scene_meta.json` yet) are deleted at startup and when generation is stopped. A generation stopped after its BGM stays as a scene with that song and the cuts carried over from the previous song.
 
 ---
 
 ## 8. Status
 
-* **Implemented**: serial subprocess generation (mock / comfyui / command), video pool and rooms that carry on, song changes and fallback, time of day, markdown prompt parts, favorites and random replay of saved scenes, Pomodoro, launcher and quitting from the UI, stopping generation when the tab is closed.
+* **Implemented**: serial subprocess generation (mock / comfyui / command), video pool (one new video per song), song changes and fallback, time of day, markdown prompt parts, favorites and random replay of saved scenes, Pomodoro, launcher and quitting from the UI, stopping generation when the tab is closed.
 * **Not implemented**: a desktop app (Tauri etc.), multiple GPUs (not assumed, since this is meant for distribution).

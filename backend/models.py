@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import time
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 from backend.config import DEFAULT_COMFYUI_OUTPUT_DIR
 
@@ -15,8 +16,8 @@ PlaybackMode = Literal["infinite", "library", "favorites_only"]
 PomodoroPhase = Literal["idle", "work", "break"]
 PipelineStep = Literal["idle", "image", "video", "audio", "finalizing", "error"]
 GenerationMessageKey = Literal[
-    "idle", "unwatched", "cancelled", "upscale", "repair", "image", "video",
-    "audio", "finalizing", "next_cuts", "remaining_cuts", "first_ready", "next_ready", "error",
+    "idle", "unwatched", "cancelled", "upscale", "image", "video",
+    "audio", "finalizing", "first_ready", "next_ready", "error",
 ]
 
 
@@ -52,9 +53,7 @@ class SceneMeta(BaseModel):
     scene_parts: dict[str, str] = Field(default_factory=dict)
     cut_parts: list[dict[str, str]] = Field(default_factory=list)
     parts_summary: str = ""
-    # Rolling cuts: a scene may reuse the previous scene's room and all but one cut
     character: str = ""
-    roll_count: int = 0
 
 
 class ScenePayload(SceneMeta):
@@ -100,11 +99,23 @@ class GenerationStatus(BaseModel):
     is_running: bool = False
     step: PipelineStep = "idle"
     progress: float = 0.0
+    # The bar is split by each stage's expected time. While a stage runs, the browser moves the bar from
+    # `progress` toward `progress_to` by stage_elapsed_sec / stage_expected_sec, so it keeps moving during a
+    # ~100 s video instead of sitting at one value.
+    progress_to: float = 0.0
+    stage_started_at: float | None = Field(default=None, exclude=True)
+    stage_expected_sec: float = 0.0
+    remaining_after_stage_sec: float = 0.0
     message_key: GenerationMessageKey = "idle"
     message_params: dict[str, str | int] = Field(default_factory=dict)
     target_scene_id: str | None = None
     last_error: str | None = None
     completed_count: int = 0
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def stage_elapsed_sec(self) -> float:
+        return max(0.0, time.time() - self.stage_started_at) if self.stage_started_at is not None else 0.0
 
     def set_message(self, key: GenerationMessageKey, **params: str | int) -> None:
         self.message_key = key

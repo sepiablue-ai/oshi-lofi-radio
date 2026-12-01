@@ -6,8 +6,8 @@ export type PlaybackMode = "infinite" | "library" | "favorites_only";
 export type PomodoroPhase = "idle" | "work" | "break";
 export type PipelineStep = "idle" | "image" | "video" | "audio" | "finalizing" | "error";
 export type GenerationMessageKey =
-  | "idle" | "unwatched" | "cancelled" | "upscale" | "repair" | "image" | "video"
-  | "audio" | "finalizing" | "next_cuts" | "remaining_cuts" | "first_ready" | "next_ready" | "error";
+  | "idle" | "unwatched" | "cancelled" | "upscale" | "image" | "video"
+  | "audio" | "finalizing" | "first_ready" | "next_ready" | "error";
 
 export interface PromptSet {
   image: string;
@@ -76,6 +76,11 @@ export interface GenerationStatus {
   is_running: boolean;
   step: PipelineStep;
   progress: number;
+  // The current stage fills the bar from `progress` to `progress_to` over about stage_expected_sec
+  progress_to: number;
+  stage_expected_sec: number;
+  stage_elapsed_sec: number;
+  remaining_after_stage_sec: number;
   message_key: GenerationMessageKey;
   message_params: Record<string, string | number>;
   target_scene_id: string | null;

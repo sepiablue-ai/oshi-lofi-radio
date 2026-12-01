@@ -55,7 +55,7 @@ Use the links to download the required models and put each file in the specified
 
 For the pi-H3 2-step adapter, rename the downloaded `diffusion_pytorch_model.safetensors` to `pi_h3_2step_adapter.safetensors`.
 
-By default videos are 1216×832, about 5 seconds (124 frames at 24 fps). Videos are never shorter than 124 frames: at 73 frames, below H3's trained range (about 124-362 frames), leaves and specks of light sometimes drifted through the room. Upscaling is off by default.
+By default videos are 1216×832, about 5 seconds (124 frames at 24 fps). Videos are never shorter than 124 frames: at 73 frames, below H3's trained range (about 124-362 frames), leaves and specks of light sometimes drifted around indoors. Upscaling is off by default.
 
 ### 2. Set up the app
 
@@ -120,7 +120,7 @@ While generating, a 「止める」 (Stop) button appears at the top right. It s
 
 ### Settings drawer (gear at the bottom right)
 
-You can change the character image, the time of day (auto / morning / daytime / evening / night), the generation engine mode, the video resolution, BGM vocals (instrumental / English vocals), the song length (90 / 180 / 200 / 240 s, default 200 s) and the number of cuts (1–3, default 3), the video upscaler, automatic generation ahead on/off, and manual start/stop of generation. Settings are saved in `data/user_state.json`.
+You can change the character image, the time of day (auto / morning / daytime / evening / night), the generation engine mode, the video resolution, BGM vocals (instrumental / English vocals), the song length (90 / 180 / 200 / 240 s, default 200 s) and the number of cuts on screen (1–3, default 3), the video upscaler, automatic generation ahead on/off, and manual start/stop of generation. Settings are saved in `data/user_state.json`.
 
 YuE2 songs do not match the requested length exactly and vary from song to song (roughly 160–210 s for 200 s).
 
@@ -159,9 +159,9 @@ Launch with **`start_oshi_lofi_lan.bat`** instead of `start_oshi_lofi.bat` (it o
 
 ## Features
 
-- **A pool of three cuts**: the screen holds three 5-second loop videos and moves to the next cut every 30 seconds with a 1.5-second crossfade. A newly generated cut replaces the oldest one right away, even in the middle of a song.
+- **Video pool**: the screen holds three 5-second loop videos (1–3 in the settings) and moves to the next cut every 30 seconds with a 1.5-second crossfade. A newly generated cut replaces the oldest one right away, even in the middle of a song.
 - **Generation ahead, one song at a time**: while a song plays, the next song's BGM (`YuE2`) is made first so the next song is ready, then one new cut (it goes on screen when done). The BGM fades out over the last 3 seconds of the song and the next song starts. The video pool carries on across songs.
-- **Rooms that carry on**: while the time of day and the character stay the same, the "room" (season and weather) is kept and only one new cut is made per song. Once all three cuts have been replaced, or when the time of day or the character changes, three cuts are made for a new room. A new room starts playing as soon as its first video and its BGM are done; the other two cuts are swapped in as they finish.
+- **One video per song**: within one song, only the next song (BGM) and one video are made. Season, weather, music, pose and the rest are drawn again for every song.
 - **When generation falls behind**: if the next song is not ready when a song ends, a random saved scene's song plays instead (the video keeps the newest cuts). With no saved scenes, the same song repeats.
 - **Serial subprocess workers**: `gen_image.py` (`P-H3-Image`), `gen_video.py` (`pi-H3 / fl2va`, with the same first and last frame) and `gen_audio.py` (`YuE2`) each run as their own subprocess, one at a time, so they never compete for VRAM.
 - **Time of day**: following the OS clock (morning 5–10, daytime 11–16, evening 17–19, night 20–4) or a manual choice, the light, the mood and the major/minor tendency of the music change.

@@ -51,6 +51,7 @@ def test_time_slot_and_prompt_builder() -> None:
     assert "my_oshi" not in prompts.image  # the reference file name is never put into the prompt
     assert "strawberry shortcake" in prompts.image
     assert "first frame matches last frame" in prompts.video
+    assert " no " not in f" {prompts.video} "  # the prompt states what to show, never what not to
     assert "lofi" in prompts.audio.lower()
 
 
@@ -142,7 +143,8 @@ def test_serial_subprocess_pipeline_cpu_mock(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
-def test_rolling_cuts_replace_one_cut_per_scene(tmp_path: Path) -> None:
+def test_each_song_adds_one_new_cut(tmp_path: Path) -> None:
+    """Every generation makes the next song and exactly one new cut; the oldest cut on screen is replaced."""
     storage = _make_storage(tmp_path)
     state = storage.load_user_state()
     state.settings.execution_mode = "mock"
@@ -157,61 +159,66 @@ def test_rolling_cuts_replace_one_cut_per_scene(tmp_path: Path) -> None:
         d = storage.buffer_dir / scene.scene_id
         return [(d / v).read_bytes() for v in scene.files.videos]
 
-    def room(scene) -> dict[str, str]:
-        # the world shared by a room's cuts (season, weather); the music parts change with every song
-        return {k: v for k, v in scene.scene_parts.items() if not k.startswith("music_")}
-
     async def _run() -> None:
         await orchestrator.startup(auto_trigger=False)
         await orchestrator._run_pipeline(forced_time_slot="evening")
         first = orchestrator.current_scene
-        assert first.roll_count == 0 and len(first.files.videos) == 3
+        assert len(first.files.videos) == 1 and len(first.cut_parts) == 1
+        d = storage.buffer_dir / first.scene_id
+        assert all((d / n).exists() for n in ("keyframe.png", "loop_01.mp4", "bgm.flac"))
+        assert orchestrator.generation.progress == 1.0
 
         prev = first
-        for expected_slot in (0, 1, 2):
+        for n_cuts in (2, 3, 3, 3):
             await orchestrator._run_pipeline(forced_time_slot="evening")
             scene = orchestrator.next_scene
-            assert scene.roll_count == prev.roll_count + 1
-            assert room(scene) == room(first)
-            # each cut has its own place and framing, different from the other cuts on screen
-            assert len({c["location"] for c in scene.cut_parts}) == 3
-            assert len({c["framing"] for c in scene.cut_parts}) == 3
-            assert any(k.startswith("music_") for k in scene.scene_parts)  # ... and music for every song
-            assert len(scene.files.videos) == 3
-            for i in range(3):
-                same = scene.cut_parts[i] == prev.cut_parts[i] and files(scene)[i] == files(prev)[i]
-                assert same is (i != expected_slot), (expected_slot, i)
-            d = storage.buffer_dir / scene.scene_id
-            assert all((d / n).exists() for n in ("keyframe.png", "keyframe_02.png", "keyframe_03.png", "bgm.flac"))
-            # The new cut replaced the oldest cut on screen right away (not only after this song)
+            assert len(scene.files.videos) == n_cuts == len(scene.cut_parts)
+            # the earlier cuts are the newest cuts of the previous song, unchanged; the last one is new
+            kept = n_cuts - 1
+            assert files(scene)[:kept] == files(prev)[-kept:]
+            assert scene.cut_parts[:kept] == prev.cut_parts[-kept:]
+            assert files(scene)[-1] not in files(prev)
+            assert scene.cut_parts[-1]["pose"] not in {c["pose"] for c in scene.cut_parts[:kept]}
+            assert scene.cut_parts[-1]["pose"] == scene.action
+            assert {"season", "weather"} <= set(scene.scene_parts)
+            assert any(k.startswith("music_") for k in scene.scene_parts)  # music for every song
+            assert not list((storage.buffer_dir / scene.scene_id).glob("new_*"))
+            # the new cut went on screen right away, while the previous song still plays
             on_screen = orchestrator.current_scene
             assert on_screen.scene_id == prev.scene_id
-            assert on_screen.video_urls[expected_slot].startswith(
-                f"/media/buffer/{scene.scene_id}/{scene.files.videos[expected_slot]}?v="
+            assert len(on_screen.video_urls) == n_cuts
+            assert any(
+                u.startswith(f"/media/buffer/{scene.scene_id}/{scene.files.videos[-1]}?v=") for u in on_screen.video_urls
             )
             pool = list(on_screen.video_urls)
             await orchestrator.advance_scene(expected_scene_id=prev.scene_id)
-            # the new song keeps the pool of newest cuts
+            # the new song keeps the cuts on screen
             assert orchestrator.current_scene.scene_id == scene.scene_id
             assert orchestrator.current_scene.video_urls == pool
             prev = scene
 
-        # Once every cut of the room was replaced, the room changes: all three cuts are generated again
-        await orchestrator._run_pipeline(forced_time_slot="evening")
-        scene = orchestrator.next_scene
-        assert scene.roll_count == 0 and room(scene) != room(first)
-        # Each of the new room's three cuts went on screen as it was made (the whole pool is the new room now);
-        # on disk the placeholders were replaced by three different videos
-        d = storage.buffer_dir / scene.scene_id
-        assert all(url.startswith(f"/media/buffer/{scene.scene_id}/") for url in orchestrator.current_scene.video_urls)
-        assert len({(d / v).read_bytes() for v in scene.files.videos}) == 3
-        await orchestrator.advance_scene()
+        # The song changes before its new cut is done: the screen keeps all its cuts, then the new one replaces one
+        real_gen_video = orchestrator._gen_video
+        started_video = asyncio.Event()
+        release_video = asyncio.Event()
 
-        # A new time slot also changes the room
-        await orchestrator._run_pipeline(forced_time_slot="night")
-        scene = orchestrator.next_scene
-        assert scene.roll_count == 0 and scene.time_slot == "night"
+        async def slow_video(*args, **kwargs):
+            started_video.set()
+            await release_video.wait()
+            await real_gen_video(*args, **kwargs)
+
+        orchestrator._gen_video = slow_video
+        task = asyncio.create_task(orchestrator._run_pipeline(forced_time_slot="evening"))
+        await started_video.wait()
+        assert len(orchestrator.next_scene.video_urls) == 2
+        pool = list(orchestrator.current_scene.video_urls)
         await orchestrator.advance_scene()
+        assert orchestrator.current_scene.video_urls == pool  # still 3 cuts on screen
+        release_video.set()
+        await task
+        assert len(orchestrator.current_scene.video_urls) == 3
+        assert sum(u not in pool for u in orchestrator.current_scene.video_urls) == 1
+        orchestrator._gen_video = real_gen_video
 
         # A second tab reporting the end of a song that already ended does not skip another song
         playing = orchestrator.current_scene.scene_id
@@ -226,8 +233,8 @@ def test_rolling_cuts_replace_one_cut_per_scene(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
-def test_rolling_publishes_bgm_before_the_new_cut(tmp_path: Path) -> None:
-    """A rolling scene is playable once its BGM is done; a failed new cut leaves the old cut, recorded as such."""
+def test_bgm_is_published_before_the_new_cut(tmp_path: Path) -> None:
+    """The next song can play once its BGM is done; a failed new cut leaves only the earlier cuts, recorded as such."""
     storage = _make_storage(tmp_path)
     state = storage.load_user_state()
     state.settings.execution_mode = "mock"
@@ -243,87 +250,48 @@ def test_rolling_publishes_bgm_before_the_new_cut(tmp_path: Path) -> None:
         await orchestrator._run_pipeline(forced_time_slot="evening")
         base = orchestrator.current_scene
         base_dir = storage.buffer_dir / base.scene_id
+        base_keyframe = (base_dir / "keyframe.png").read_bytes()
 
-        seen: dict[str, bool] = {}
+        seen: dict[str, object] = {}
         real_gen_video = orchestrator._gen_video
 
         async def failing_video(*args, **kwargs):
+            g = orchestrator.generation
             # the next song is already there when the new cut's video starts
             seen["next_scene_ready"] = orchestrator.next_scene is not None
+            # the video is the last stage: the bar moves toward 100 % over the expected video time
+            seen["bar"] = (g.progress < g.progress_to == 1.0, g.stage_expected_sec > 0, g.remaining_after_stage_sec)
             raise RuntimeError("video failed")
 
         orchestrator._gen_video = failing_video
         await orchestrator._run_pipeline(forced_time_slot="evening")
-        assert seen == {"next_scene_ready": True}
+        assert seen == {"next_scene_ready": True, "bar": (True, True, 0.0)}
+        assert orchestrator.generation.step == "error"
         scene = orchestrator.next_scene
         d = storage.buffer_dir / scene.scene_id
-        assert scene.roll_count == 1 and (d / "bgm.flac").exists()
+        assert (d / "bgm.flac").exists()
         assert scene.cut_parts == base.cut_parts
-        assert [(d / v).read_bytes() for v in scene.files.videos] == [
-            (base_dir / v).read_bytes() for v in base.files.videos
-        ]
+        assert files_of(d, scene) == files_of(base_dir, base)
         assert not list(d.glob("new_*"))
 
-        # next song: the new cut is made after the BGM and replaces the old one in its slot only
+        # next song: the new cut is added after the BGM; the earlier scenes' files stay as they were
         orchestrator._gen_video = real_gen_video
         await orchestrator.advance_scene()
         await orchestrator._run_pipeline(forced_time_slot="evening")
-        rolled = orchestrator.next_scene
-        rd = storage.buffer_dir / rolled.scene_id
-        slot = scene.roll_count % 3
-        for i in range(3):
-            same = rolled.cut_parts[i] == scene.cut_parts[i] and (rd / rolled.files.videos[i]).read_bytes() == (
-                d / scene.files.videos[i]
-            ).read_bytes()
-            assert same is (i != slot), i
-        # the base scene's files were replaced, not written through the hard links
-        assert [(d / v).read_bytes() for v in scene.files.videos] == [
-            (base_dir / v).read_bytes() for v in base.files.videos
-        ]
-        assert not list(rd.glob("new_*"))
+        added = orchestrator.next_scene
+        ad = storage.buffer_dir / added.scene_id
+        assert len(added.files.videos) == 2
+        assert files_of(ad, added)[0] == files_of(d, scene)[0]
+        assert files_of(d, scene) == files_of(base_dir, base)
+        assert (base_dir / "keyframe.png").read_bytes() == base_keyframe
+        assert (ad / "keyframe.png").read_bytes() != base_keyframe
+        assert not list(ad.glob("new_*"))
 
     asyncio.run(_run())
 
 
-def test_stopped_generation_placeholders_are_regenerated(tmp_path: Path) -> None:
-    """A new room shut down before its 2nd/3rd videos keeps copies of the 1st; the next start makes them."""
-    from backend.orchestrator import _cut_video_prompt, _placeholder_slots
-
-    storage = _make_storage(tmp_path)
-    state = storage.load_user_state()
-    state.settings.execution_mode = "mock"
-    state.settings.video_loop_variants = 3
-    state.settings.video_duration_sec = 2.0
-    state.settings.mock_audio_duration_sec = 8.0
-    state.settings.auto_generate_next = False
-    storage.save_user_state(state)
-
-    async def _run() -> None:
-        first = SceneOrchestrator(storage)
-        await first.startup(auto_trigger=False)
-        await first._run_pipeline(forced_time_slot="evening")
-        scene = first.current_scene
-        d = storage.buffer_dir / scene.scene_id
-        assert _placeholder_slots(d, scene.files.videos) == []
-        # the stored prompt of cut 1 is what the rebuilt prompt gives, so cuts 2 and 3 are rebuilt the same way
-        assert _cut_video_prompt(scene, 0) == scene.prompts.video
-        # what a shutdown during Stage 5 leaves behind
-        for v in scene.files.videos[1:]:
-            (d / v).write_bytes((d / scene.files.videos[0]).read_bytes())
-        assert _placeholder_slots(d, scene.files.videos) == [1, 2]
-
-        second = SceneOrchestrator(storage)  # app restarted
-        await second.startup(auto_trigger=False)
-        assert second.current_scene.scene_id == scene.scene_id
-        await second._repair_placeholder_cuts(storage.load_user_state().settings)
-        assert _placeholder_slots(d, scene.files.videos) == []
-        assert len({(d / v).read_bytes() for v in scene.files.videos}) == 3
-        assert not list(d.glob("*.repair*"))
-        # the repaired cuts on screen are reloaded by the browser
-        urls = second.current_scene.video_urls
-        assert "?v=" not in urls[0] and all("?v=" in u for u in urls[1:])
-
-    asyncio.run(_run())
+def files_of(scene_dir: Path, scene) -> list[bytes]:
+    return [(scene_dir / v).read_bytes() for v in scene.files.videos]
 
 
 def test_fastapi_endpoints(tmp_path: Path) -> None:
@@ -392,11 +360,11 @@ def test_localized_prompt_labels_and_generation_messages(tmp_path: Path) -> None
         assert all(part["ja"] and part["en"] for part in labels.values())
 
         generation = app.state.orchestrator.generation
-        generation.set_message("image", index=1, count=3, action="writing_notebook")
+        generation.set_message("image", action="writing_notebook")
         with client.websocket_connect("/ws") as socket:
             progress = socket.receive_json()["generation"]
             assert progress["message_key"] == "image"
-            assert progress["message_params"] == {"index": 1, "count": 3, "action": "writing_notebook"}
+            assert progress["message_params"] == {"action": "writing_notebook"}
 
         stopped = client.post("/api/generation/cancel").json()["generation"]
         assert stopped["message_key"] == "cancelled"

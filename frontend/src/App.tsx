@@ -21,8 +21,10 @@ import { PomodoroWidget } from "./components/PomodoroWidget";
 import { SideDrawer, type DrawerTab } from "./components/SideDrawer";
 import { VideoStage } from "./components/VideoStage";
 import { useBgmPlayer } from "./hooks/useBgmPlayer";
+import { useGenerationProgress } from "./hooks/useGenerationProgress";
 import {
   executionModeLabels,
+  formatRemaining,
   generationLabel,
   initialLanguage,
   playbackModeLabels,
@@ -62,6 +64,8 @@ export function App() {
   const [language, setLanguage] = useState(initialLanguage);
   const [promptLabels, setPromptLabels] = useState<PromptLabels>({});
   const [state, setState] = useState<AppStateResponse | null>(null);
+  // when the state arrived: the progress bar adds the time since then to the stage's elapsed time
+  const [stateReceivedAt, setStateReceivedAt] = useState(() => Date.now());
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("favorites");
   const [showPrompts, setShowPrompts] = useState(false);
@@ -93,6 +97,7 @@ export function App() {
   const refreshState = useCallback(async () => {
     const data = await api.getState();
     setState(data);
+    setStateReceivedAt(Date.now());
   }, []);
 
   useEffect(() => {
@@ -100,6 +105,7 @@ export function App() {
     const dispose = createStateWebSocket(
       (nextState) => {
         setState(nextState);
+        setStateReceivedAt(Date.now());
       },
       (connected) => {
         setWsConnected(connected);
@@ -185,6 +191,8 @@ export function App() {
     setDrawerOpen(true);
   };
 
+  const { progress: liveProgress, remainingSec } = useGenerationProgress(state?.generation, stateReceivedAt);
+
   if (quitMessage) {
     return (
       <div className="loading-screen">
@@ -206,7 +214,14 @@ export function App() {
   const currentLabel = currentScene ? sceneLabel(currentScene, promptLabels, language, t) : "";
   const generation = state.generation;
   const generationStatus = generationLabel(generation, promptLabels, language, t);
-  const progress = Math.round(generation.progress * 100);
+  const progress = Math.round(liveProgress * 100);
+  // "Generating video (62% · about 2 min left)"
+  const progressText = (status: string) =>
+    remainingSec === null
+      ? t("progressPercent", { status, percent: progress })
+      : remainingSec < 10
+        ? t("progressAlmostDone", { status, percent: progress })
+        : t("progressRemaining", { status, percent: progress, time: formatRemaining(remainingSec, t) });
 
   return (
     <div className={`app-shell ${hudHidden ? "hud-faded" : ""}`}>
@@ -269,7 +284,7 @@ export function App() {
               <>
                 <Loader2 size={14} className="spin" />
                 <span>
-                  {t("progressPercent", { status: t(`step_${generation.step}`), percent: progress })}
+                  {progressText(t(`step_${generation.step}`))}
                 </span>
                 <button
                   type="button"
@@ -338,7 +353,7 @@ export function App() {
           <strong>{t(generation.is_running ? "firstSceneGenerating" : "firstScene")}</strong>
           <p className="muted small">
             {generation.is_running
-              ? t("progressPercent", { status: generationStatus, percent: progress })
+              ? progressText(generationStatus)
               : t(generation.step === "error" ? "generation_error" : "waitingToGenerate")}
           </p>
           <div className="progress-track" style={{ width: "260px" }}>

@@ -67,26 +67,23 @@ About 27 s faster per part, at the cost of about 19 GiB more RAM.
 ## Constraints (the user's decisions)
 
 - Do not assume multiple GPUs, since this is meant for distribution.
-- Do not reduce the three cuts per part or the 30-second switching.
+- Do not reduce the number of cuts on screen (3) or the 30-second switching.
+- Within one song, make only the next song (BGM) and one video. Making several cuts at once is not used (2026-12-01).
 - Videos generated below 832×1216 get broken eyes (rule of thumb). The resolution is not lowered.
 
 ## 124 frames and BGM first (2026-12-01)
 
-With 73-frame (3 s) loops, 20-50% of the videos had green leaves or specks of light drifting through the room. Changing the prompt, Sol-Attn, extra_tokens, DWD or the input image did not remove them; with the same keyframe, prompt and seed, `length` 124 (the lower end of H3's trained range) removed them in both videos (the loop seam stays clean).
+With 73-frame (3 s) loops, 20-50% of the videos had green leaves or specks of light drifting around indoors. Changing the prompt, Sol-Attn, extra_tokens, DWD or the input image did not remove them; with the same keyframe, prompt and seed, `length` 124 (the lower end of H3's trained range) removed them in both videos (the loop seam stays clean).
 Even at 124 frames, `extra_tokens` 0 drew green leaves on the floor in 1 of 3 seeds (seed 1434132940); the same seed with 256 had none and the other two seeds had none with either setting, so `extra_tokens` stays at 256 (2026-12-01).
-A 124f video takes about 96 s (73f: about 66 s), and keyframe + video + BGM in a row does not fit in a short song. So a song that adds one cut makes the BGM first and publishes the next song, then makes the keyframe and video and puts the cut into the pool.
+A 124f video takes about 96 s (73f: about 66 s), and keyframe + video + BGM in a row does not fit in a short song. So the BGM is made first and the next song is published, then the keyframe and video are made and the cut is put into the pool.
 
-On the real app (night, clean test install): the next song was published 62 s / 99 s after the song started and the songs changed at 176 s / 172 s, both on time. The new cut went in about 20 s after the song changed. A new room (three cuts) still takes about 3 min 51 s to publish, as before, and a short song before it is filled in from saved scenes.
+On the real app (night, clean test install): the next song was published 62 s / 99 s after the song started and the songs changed at 176 s / 172 s, both on time. The new cut went in about 20 s after the song changed.
 
-## Rolling cuts (implemented 2026-11-29)
+## One video per song (2026-12-01)
 
-While the time of day and the character stay the same, the room settings are kept and only one of the three cuts is newly made per song (D,B,C → D,E,C → D,E,F).
-When all three slots have been replaced, or the time of day or the character changes, all three cuts are made again.
-
-Later changes (2026-11-30): a room now keeps only the season and the weather; location, decor, props and framing are drawn per cut.
-A new room starts playing as soon as its first video and its BGM are done, and the other two cuts are swapped in as they finish.
-A new cut replaces the oldest cut on screen right away, even mid-song.
-The measurements below were taken before these changes.
+One generation makes only the next song (BGM) and one video. The new cut replaces the oldest cut on screen right away, even mid-song. Season, weather, music parts, location, pose and the rest are drawn again for every song.
+Earlier, three cuts were made at once every few songs. That generation took longer than one song (song 1 in the tables below), so the next song was late and a saved song filled the gap; it was removed.
+The measurements below were taken with that earlier method (songs 2 onward, "1 cut + BGM", match the current method).
 
 On the real machine (evening, storage in `tmp`, three songs in a row):
 

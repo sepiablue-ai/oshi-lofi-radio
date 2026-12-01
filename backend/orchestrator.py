@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import filecmp
 import random
 import json
 import os
@@ -13,6 +12,8 @@ import urllib.request
 import wave
 from datetime import datetime
 from pathlib import Path
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import WebSocket
@@ -31,15 +32,10 @@ from backend.models import (
 )
 from backend.preset_generator import ensure_default_preset
 from backend.prompt_parts import (
-    PARTS,
-    PROP_AXIS,
-    DrawContext,
-    PromptPart,
     draw_cut_parts,
     draw_music_parts,
-    pick_bpm,
     draw_scene_parts,
-    rebuild_scene_parts,
+    pick_bpm,
 )
 from backend.prompt_builder import (
     ACTIONS_BY_ID,
@@ -49,47 +45,6 @@ from backend.prompt_builder import (
     resolve_time_slot,
 )
 from backend.storage import StorageManager
-
-
-def _keyframe_name(slot: int) -> str:
-    """Keyframe file of cut ``slot`` (cut 0's keyframe is the scene poster)."""
-    return "keyframe.png" if slot == 0 else f"keyframe_{slot + 1:02d}.png"
-
-
-def _placeholder_slots(scene_dir: Path, videos: list[str]) -> list[int]:
-    """Cuts whose video is still a byte-identical copy of an earlier cut of the same scene.
-
-    A new room plays its first cut in every slot until the other cuts are made; a generation stopped in
-    between (app shutdown, error) leaves those copies in the saved scene (user report 2026-11-30).
-    """
-    out: list[int] = []
-    paths = [scene_dir / v for v in videos]
-    for i, path in enumerate(paths):
-        if not path.is_file():
-            continue
-        size = path.stat().st_size
-        for earlier in paths[:i]:
-            if earlier.is_file() and earlier.stat().st_size == size and filecmp.cmp(earlier, path, shallow=False):
-                out.append(i)
-                break
-    return out
-
-
-def _cut_video_prompt(scene: SceneMeta, slot: int) -> str | None:
-    """Rebuild the video prompt of cut ``slot`` from the part ids the scene recorded (None if it cannot)."""
-    if slot >= len(scene.cut_parts):
-        return None
-    ids = {**scene.scene_parts, **scene.cut_parts[slot]}
-    parts: dict[str, PromptPart] = {}
-    for key, part_id in ids.items():
-        axis = PROP_AXIS if key.startswith("prop") else key
-        part = next((p for p in PARTS.get(axis, []) if p.id == part_id), None)
-        if part is not None:
-            parts[key] = part
-    action = ACTIONS_BY_ID.get(ids.get("pose", ""))
-    if action is None:
-        return None
-    return build_scene_prompts(time_slot=scene.time_slot, action=action, parts=parts).video
 
 
 def _link_or_copy(src: Path, dst: Path) -> None:
@@ -136,6 +91,11 @@ def probe_audio_duration(audio_path: Path, fallback: float) -> float:
     return round(fallback, 2)
 
 
+# Seconds per stage measured on an RTX 4070 (2026-12-01; keyframe includes loading P-H3-Image, video is 124 frames).
+# Only the starting guess: each finished stage moves the estimate toward the time it really took on this PC.
+DEFAULT_STAGE_SEC: dict[str, float] = {"image": 25.0, "video": 100.0, "audio": 60.0}
+
+
 class SceneOrchestrator:
     """Manages Slot A/B double buffering and strictly serial subprocess generation."""
 
@@ -151,11 +111,16 @@ class SceneOrchestrator:
         self._clients: set[WebSocket] = set()
         self._favorite_cursor: int = 0
         self._played_scene_ids: set[str] = set()
-        # newest generated scene: base of the rolling cuts (current_scene may be a replayed library scene)
+        # newest generated scene: its newest cuts are shown with the next new cut (current_scene may be a
+        # replayed library scene)
         self._last_generated: ScenePayload | None = None
         # Video pool = the cuts on screen (current_scene.video_urls). Every newly generated cut replaces the
         # oldest one right away, whatever the song; a generated next scene inherits the pool when its song starts.
         self._pool_ages: list[float] = []
+        # Expected seconds per stage for the progress bar, updated with this machine's measured times
+        self._stage_sec: dict[str, float] = dict(DEFAULT_STAGE_SEC)
+        self._plan_secs: list[float] = []
+        self._plan_done = 0
         # Generation runs only while a browser tab is open (closing the tab must not leave the GPU working)
         self.require_viewer = True
         self._unwatched_task: asyncio.Task[None] | None = None
@@ -171,8 +136,7 @@ class SceneOrchestrator:
             self._set_current(favs[0] if favs else None)
         else:
             buffered = self.storage.list_scenes("buffer")
-            # Start from the newest scene of the current time slot: its room can keep rolling (one new cut, swapped
-            # in within the first song) instead of building a whole new room (three cuts) before anything changes.
+            # Start from the newest scene of the current time slot; the next generation adds one new cut to its cuts.
             slot = resolve_time_slot(override=user_state.settings.time_slot_override)
             same_slot = [s for s in buffered if s.time_slot == slot]
             start = same_slot[0] if same_slot else (buffered[0] if buffered else None)
@@ -328,7 +292,7 @@ class SceneOrchestrator:
     ) -> dict[str, Any]:
         """Transition Slot A -> Slot B on track end or manual skip.
 
-        When the next generated scene is not ready (e.g. a new room needs all cuts), play a random saved scene
+        When the next generated scene is not ready (its BGM is still being made), play a random saved scene
         instead of repeating the current song.
         """
         if (
@@ -453,34 +417,42 @@ class SceneOrchestrator:
         await asyncio.to_thread(self.storage.remove_incomplete_scenes)
         self.generation.is_running = False
         self.generation.step = "idle"
-        self.generation.progress = 0.0
+        self.generation.progress = self.generation.progress_to = 0.0
+        self.generation.stage_started_at = None
         self.generation.set_message("cancelled")
         await self.broadcast_state("generation_cancelled")
 
-    def _rolling_base(
-        self,
-        time_slot: str,
-        character: str,
-        variants: int,
-    ) -> tuple[ScenePayload, Path, dict[str, PromptPart], DrawContext] | None:
-        """The newest generated scene to roll from, if its room still applies and all its cuts are on disk.
+    def _plan_progress(self, stages: list[str]) -> None:
+        """Split the bar 0-100 % by the expected time of each stage, so it moves at an even pace."""
+        self._plan_secs = [self._stage_sec[s] for s in stages]
+        self._plan_done = 0
+        g = self.generation
+        g.progress = g.progress_to = 0.0
+        g.stage_started_at = None
+        g.stage_expected_sec = 0.0
+        g.remaining_after_stage_sec = sum(self._plan_secs)
 
-        After every cut of a room has been replaced once (roll_count == variants), the room changes.
-        """
-        base = self._last_generated
-        if base is None or base.time_slot != time_slot or base.character != character:
-            return None
-        if base.roll_count >= variants or not base.scene_parts:
-            return None
-        if len(base.cut_parts) != variants or any("pose" not in c for c in base.cut_parts):
-            return None
-        base_dir = self.storage._root_for_source(base.source) / base.scene_id
-        if len(base.files.videos) != variants or not all((base_dir / v).exists() for v in base.files.videos):
-            return None
-        rebuilt = rebuild_scene_parts(time_slot, base.scene_parts)
-        if rebuilt is None:
-            return None
-        return base, base_dir, rebuilt[0], rebuilt[1]
+    @asynccontextmanager
+    async def _progress_stage(self, kind: str) -> AsyncIterator[None]:
+        """One stage of the plan: the browser fills its share of the bar by elapsed time."""
+        g = self.generation
+        i = self._plan_done
+        if i >= len(self._plan_secs):  # not in the plan: keep the bar where it is
+            yield
+            return
+        secs = self._plan_secs
+        total = sum(secs) or 1.0
+        g.progress = sum(secs[:i]) / total
+        g.progress_to = sum(secs[: i + 1]) / total
+        g.stage_expected_sec = secs[i]
+        g.remaining_after_stage_sec = sum(secs[i + 1 :])
+        started = time.time()
+        g.stage_started_at = started
+        yield
+        self._stage_sec[kind] = 0.5 * self._stage_sec[kind] + 0.5 * (time.time() - started)
+        self._plan_done = i + 1
+        g.progress = g.progress_to
+        g.stage_started_at = None
 
     def _library_scenes(self) -> list[ScenePayload]:
         """Saved scenes with media: generated (buffer) and favorites."""
@@ -524,11 +496,13 @@ class SceneOrchestrator:
 
     def _set_current(self, scene: ScenePayload | None, *, keep_pool: bool = False) -> None:
         """Make `scene` the one on screen. keep_pool: show the current pool (newest cuts) with the new song."""
+        # The next song is saved before its new cut exists, so it can hold one cut less than the screen: the
+        # screen keeps its cuts then (the new cut is added to them when it is done), never drops to fewer.
         if (
             keep_pool
             and scene is not None
             and self.current_scene is not None
-            and len(self.current_scene.video_urls) == len(scene.video_urls)
+            and len(self.current_scene.video_urls) >= len(scene.video_urls)
         ):
             scene = scene.model_copy(update={"video_urls": list(self.current_scene.video_urls)})
         else:
@@ -544,26 +518,32 @@ class SceneOrchestrator:
         if self.current_scene and self.current_scene.scene_id == payload.scene_id:
             self.current_scene = payload.model_copy(update={"video_urls": list(self.current_scene.video_urls)})
 
-    def _push_cut(self, scene_dir: Path, video_name: str) -> int | None:
-        """Replace the oldest cut on screen with a freshly generated video; returns the replaced slot.
+    def _push_cut(self, scene_dir: Path, video_name: str, limit: int) -> int | None:
+        """Put a freshly generated video on screen; returns its slot.
 
-        Only the in-memory payload changes; the query string makes the browser fetch the new file even when a
-        placeholder with the same name was shown before.
+        Fewer than ``limit`` cuts on screen: the cut is added. Otherwise it replaces the oldest cut (a scene's
+        videos are stored oldest first). Only the in-memory payload changes; the query string makes the browser
+        fetch the new file even when a file with the same name was shown before.
         """
         scene = self.current_scene
         if scene is None or not scene.video_urls:
             return None
         if len(self._pool_ages) != len(scene.video_urls):
             self._pool_ages = [0.0] * len(scene.video_urls)
-        slot = min(range(len(self._pool_ages)), key=lambda i: self._pool_ages[i])
         urls = list(scene.video_urls)
+        if len(urls) < limit:
+            urls.append("")
+            self._pool_ages.append(0.0)
+            slot = len(urls) - 1
+        else:
+            slot = min(range(len(self._pool_ages)), key=lambda i: self._pool_ages[i])
         urls[slot] = f"/media/buffer/{scene_dir.name}/{video_name}?v={time.time_ns()}"
         self.current_scene = scene.model_copy(update={"video_urls": urls})
         self._pool_ages[slot] = time.time()
         return slot
 
-    async def _show_new_cut(self, scene_dir: Path, video_name: str) -> None:
-        slot = self._push_cut(scene_dir, video_name)
+    async def _show_new_cut(self, scene_dir: Path, video_name: str, *, limit: int) -> None:
+        slot = self._push_cut(scene_dir, video_name, limit)
         if slot is not None:
             await self.broadcast_state("cut_swapped", {"slot": slot})
 
@@ -707,60 +687,47 @@ class SceneOrchestrator:
             await self.broadcast_state("generation_progress")
             await self._upscale_video(upscale_script, out)
 
-    async def _repair_placeholder_cuts(self, settings: AppSettings) -> None:
-        """Generate the cuts that a stopped generation left as copies of the first cut (see _placeholder_slots).
-
-        Runs before the next scene is made. Each video is written to a temporary file and then moved over the
-        copy, so a later scene that hard-linked the copy keeps its own file (it is repaired on its own).
-        """
-        jobs: list[tuple[str, Path, str, int, str]] = []
-        for source in ("buffer", "favorite"):
-            root = self.storage._root_for_source(source)
-            for scene in self.storage.list_scenes(source):
-                scene_dir = root / scene.scene_id
-                for slot in await asyncio.to_thread(_placeholder_slots, scene_dir, scene.files.videos):
-                    prompt = _cut_video_prompt(scene, slot)
-                    if prompt and (scene_dir / _keyframe_name(slot)).exists():
-                        jobs.append((source, scene_dir, scene.files.videos[slot], slot, prompt))
-        if not jobs:
-            return
-        upscale = self._upscale_plan(settings)
-        self.generation.is_running = True
-        self.generation.last_error = None
-        for n, (source, scene_dir, video_name, slot, prompt) in enumerate(jobs):
-            self.generation.progress = 0.05 * n / len(jobs)
-            self.generation.set_message("repair", index=n + 1, count=len(jobs))
-            out = scene_dir / video_name
-            tmp = out.with_name(f"{out.stem}.repair{out.suffix}")
-            try:
-                await self._gen_video(
-                    settings,
-                    keyframe=scene_dir / _keyframe_name(slot),
-                    prompt=prompt,
-                    out=tmp,
-                    slot=slot,
-                    keep_loaded=n < len(jobs) - 1,
-                    upscale=upscale,
-                )
-                await asyncio.to_thread(os.replace, tmp, out)
-            finally:
-                await asyncio.to_thread(tmp.unlink, missing_ok=True)
-            await self._show_repaired_cut(source, scene_dir.name, video_name)
-
-    async def _show_repaired_cut(self, source: str, scene_id: str, video_name: str) -> None:
-        """Make the browser reload a repaired cut that is on screen (same file name, new content)."""
-        scene = self.current_scene
-        if scene is None:
-            return
-        prefix = f"{self.storage._url_prefix_for_source(source)}/{scene_id}/{video_name}"
-        urls = list(scene.video_urls)
-        hit = [i for i, u in enumerate(urls) if u.split("?", 1)[0] == prefix]
-        if not hit:
-            return
-        for i in hit:
-            urls[i] = f"{prefix}?v={time.time_ns()}"
-        self.current_scene = scene.model_copy(update={"video_urls": urls})
-        await self.broadcast_state("cut_swapped", {"slot": hit[0]})
+    async def _gen_audio(
+        self,
+        settings: AppSettings,
+        *,
+        prompt: str,
+        out: Path,
+        time_slot: str,
+        bpm: int,
+        mood: str,
+    ) -> None:
+        """The song's BGM (YuE2): instrumental, or English vocals."""
+        lyrics_arg = ENGLISH_CHILL_LYRICS.get(time_slot, "") if settings.vocal_mode == "english_vocal" else ""
+        await self._run_worker(
+            "backend.workers.gen_audio",
+            [
+                "--mode",
+                settings.execution_mode,
+                "--prompt",
+                prompt,
+                "--output",
+                str(out),
+                "--duration",
+                str(settings.mock_audio_duration_sec),
+                "--time-slot",
+                time_slot,
+                "--vocal-mode",
+                settings.vocal_mode,
+                "--lyrics",
+                lyrics_arg,
+                "--bpm",
+                str(bpm),
+                "--mood",
+                mood,
+                "--comfyui-url",
+                settings.comfyui_url,
+                "--comfyui-output-dir",
+                settings.comfyui_output_dir,
+                "--command-template",
+                settings.worker_commands.audio_command,
+            ],
+        )
 
     async def _run_pipeline(
         self,
@@ -768,64 +735,43 @@ class SceneOrchestrator:
         prefer_break: bool = False,
         forced_time_slot: TimeSlot | None = None,
     ) -> None:
+        """One generation makes exactly two things: the next song (BGM) and one new video cut.
+
+        Order: BGM -> the scene is saved and can play as the next song -> keyframe -> video. The new cut goes on
+        screen at once and replaces the oldest cut there. Season, weather, music, pose and the rest are drawn
+        again for every song. The scene folder holds the BGM, the newest cuts of the previous song (hard links)
+        and the new cut, so a saved scene replays the cuts that were on screen with its song.
+        """
         async with self._vram_lock:
-            user_state = self.storage.load_user_state()
-            settings = user_state.settings
-            try:
-                await self._repair_placeholder_cuts(settings)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                # the copies stay playable; the repair is tried again before the next scene
-                print(f"[orchestrator] repairing placeholder cuts failed: {exc}", flush=True)
+            settings = self.storage.load_user_state().settings
             time_slot = forced_time_slot or resolve_time_slot(override=settings.time_slot_override)
             rng = random.Random()
-            variants = max(1, settings.video_loop_variants)
+            cuts_on_screen = max(1, settings.video_loop_variants)
             char_path = self.storage.get_character_path(settings.selected_character)
             char_name = char_path.stem if char_path else None
 
-            # Rolling cuts: while the room (time slot, items, character) stays the same, keep the previous
-            # scene's room and all cuts but one, and generate only one new cut (D,B,C -> D,E,C -> D,E,F).
-            # One new cut + BGM fits inside one song; three new cuts do not (docs/generation_profile.md).
-            roll = self._rolling_base(time_slot, char_name or "", variants)
-            if roll is not None:
-                base, base_dir, scene_parts, scene_ctx = roll
-                slots = [base.roll_count % variants]
-                cut_part_ids = [dict(c) for c in base.cut_parts]
-                used_pose_ids = [c.get("pose", "") for c in base.cut_parts]
-                roll_count = base.roll_count + 1
-            else:
-                base, base_dir = None, None
-                scene_parts, scene_ctx = draw_scene_parts(
-                    time_slot,
-                    rng,
-                    avoid=self._last_generated.scene_parts if self._last_generated else None,
-                )
-                slots = list(range(variants))
-                cut_part_ids = [{} for _ in range(variants)]
-                used_pose_ids = [c.get("pose", "") for c in self._last_generated.cut_parts] if self._last_generated else []
-                roll_count = 0
+            # Cuts shown together with the new one: the newest cuts of the previous song
+            prev = self._last_generated
+            prev_dir = self.storage._root_for_source(prev.source) / prev.scene_id if prev else None
+            kept: list[tuple[Path, dict[str, str]]] = []
+            if prev is not None and prev_dir is not None and cuts_on_screen > 1:
+                parts_of = list(prev.cut_parts) + [{}] * max(0, len(prev.files.videos) - len(prev.cut_parts))
+                kept = [
+                    (prev_dir / v, dict(c)) for v, c in zip(prev.files.videos, parts_of) if (prev_dir / v).exists()
+                ][-(cuts_on_screen - 1) :]
 
-            # Where she sits, decor, props and framing are drawn per cut and avoid those of the other cuts on
-            # screen, so the three cuts in the pool look different (only season and weather are shared).
+            scene_parts, scene_ctx = draw_scene_parts(time_slot, rng, avoid=prev.scene_parts if prev else None)
+            # the new cut avoids the pose, place, decor and framing of the cuts it is shown with
             vary_axes = ("location", "decor", "framing")
-            avoid_cut: dict[str, list[str]] = {
-                axis: [c[axis] for i, c in enumerate(cut_part_ids) if i not in slots and c.get(axis)]
-                for axis in vary_axes
-            }
-            cut_parts_list: list[dict[str, PromptPart]] = []
-            for slot in slots:
-                cut = draw_cut_parts(
-                    scene_ctx, rng, prefer_break=prefer_break, avoid_pose_ids=used_pose_ids, avoid=avoid_cut
-                )
-                used_pose_ids.append(cut["pose"].id)
-                for axis in vary_axes:
-                    if axis in cut:
-                        avoid_cut[axis].append(cut[axis].id)
-                cut_parts_list.append(cut)
-                cut_part_ids[slot] = {axis: p.id for axis, p in cut.items()}
-            cut_actions = [ACTIONS_BY_ID[c["pose"].id] for c in cut_parts_list]
-            action = cut_actions[0]
+            cut = draw_cut_parts(
+                scene_ctx,
+                rng,
+                prefer_break=prefer_break,
+                avoid_pose_ids=[c.get("pose", "") for _, c in kept],
+                avoid={axis: [c[axis] for _, c in kept if c.get(axis)] for axis in vary_axes},
+            )
+            action = ACTIONS_BY_ID[cut["pose"].id]
+            cut_ids = {axis: p.id for axis, p in cut.items()}
 
             now = datetime.now().astimezone()
             scene_id = f"{now.strftime('%Y%m%d_%H%M%S')}_{time_slot}_{action.id}"
@@ -837,130 +783,46 @@ class SceneOrchestrator:
             scene_id = scene_dir.name
             scene_dir.mkdir(parents=True)
 
-            # Music is drawn per song (not per room) and avoids the previous song's genre / instruments
-            prev_parts = self._last_generated.scene_parts if self._last_generated else {}
-            music_parts = draw_music_parts(time_slot, rng, avoid=prev_parts)
+            # Music avoids the previous song's genre / instruments
+            music_parts = draw_music_parts(time_slot, rng, avoid=prev.scene_parts if prev else {})
             genre = music_parts.get("music_genre")
             bpm = pick_bpm(genre, rng)
             mood = next((t.split(":", 1)[1] for t in (genre.tags if genre else ()) if t.startswith("mood:")), "")
-
-            cut_prompts_list = [
-                build_scene_prompts(
-                    time_slot=time_slot,
-                    action=cut_act,
-                    character_name=char_name,
-                    parts={**scene_parts, **cut, **music_parts},
-                    bpm=bpm,
-                )
-                for cut_act, cut in zip(cut_actions, cut_parts_list)
-            ]
-            prompts = cut_prompts_list[0]
-            n_gen = len(slots)
-            cut_prop_ids = [[p.id for k, p in sorted(c.items()) if k.startswith("prop")] for c in cut_parts_list]
-            prop_ids = cut_prop_ids[0]
+            prompts = build_scene_prompts(
+                time_slot=time_slot,
+                action=action,
+                character_name=char_name,
+                parts={**scene_parts, **cut, **music_parts},
+                bpm=bpm,
+            )
+            prop_ids = [p.id for k, p in sorted(cut.items()) if k.startswith("prop")]
             parts_summary = "・".join(
-                p.label
-                for p in (scene_parts.get("season"), scene_parts.get("weather"), cut_parts_list[0].get("location"))
-                if p
+                p.label for p in (scene_parts.get("season"), scene_parts.get("weather"), cut.get("location")) if p
             )
 
             self.generation.is_running = True
             self.generation.last_error = None
             self.generation.target_scene_id = scene_id
+            self._plan_progress(["audio", "image", "video"])
 
             try:
-                # Each scene folder stays self-contained (buffer pruning, favorites): link the base scene's cuts.
-                video_files = [f"loop_{i + 1:02d}.mp4" for i in range(variants)]
-                rolling = base_dir is not None
-                if rolling:
-                    # the new cut's slot too: the scene is published with the old cut there (see below)
-                    for i in range(variants):
-                        # extra cuts give videos unique names: copy by the name the base scene records
-                        for src_name, dst_name in (
-                            (base.files.videos[i], video_files[i]),
-                            (_keyframe_name(i), _keyframe_name(i)),
-                        ):
-                            src = base_dir / src_name
-                            if src.exists():
-                                await asyncio.to_thread(_link_or_copy, src, scene_dir / dst_name)
-                upscale = self._upscale_plan(settings)
+                kept_names = [f"loop_{i + 1:02d}.mp4" for i in range(len(kept))]
+                kept_parts = [c for _, c in kept]
+                for (src, _), name in zip(kept, kept_names):
+                    await asyncio.to_thread(_link_or_copy, src, scene_dir / name)
+                new_name = f"loop_{len(kept) + 1:02d}.mp4"
+                keyframe_path = scene_dir / "keyframe.png"
+                if prev is not None and prev_dir is not None and (prev_dir / prev.files.keyframe).is_file():
+                    # poster until the new keyframe is made (replaced, never written through the link)
+                    await asyncio.to_thread(_link_or_copy, prev_dir / prev.files.keyframe, keyframe_path)
 
-                async def make_keyframe(g_idx: int, out: Path, *, keep_loaded: bool) -> None:
-                    cut_act = cut_actions[g_idx]
-                    self.generation.step = "image"
-                    self.generation.set_message("image", index=g_idx + 1, count=n_gen, action=cut_act.id)
-                    await self.broadcast_state("generation_progress")
-                    await self._gen_keyframe(
-                        settings,
-                        prompt=cut_prompts_list[g_idx].image,
-                        out=out,
-                        time_slot=time_slot,
-                        action_id=cut_act.id,
-                        prop_ids=cut_prop_ids[g_idx],
-                        char_path=char_path,
-                        keep_loaded=keep_loaded,
-                    )
-
-                async def make_video(g_idx: int, keyframe: Path, out: Path, *, keep_loaded: bool) -> None:
-                    self.generation.set_message("video", index=g_idx + 1, count=n_gen, action=cut_actions[g_idx].id)
-                    await self._gen_video(
-                        settings,
-                        keyframe=keyframe,
-                        prompt=cut_prompts_list[g_idx].video,
-                        out=out,
-                        slot=slots[g_idx],
-                        keep_loaded=keep_loaded,
-                        upscale=upscale,
-                    )
-
-                async def publish(cut_ids: list[dict[str, str]], *, audio_from: float, audio_to: float) -> SceneMeta:
-                    """BGM, then scene_meta.json: from here on the scene can play (Slot A, or Slot B)."""
-                    # Stage 4: Audio Gen Worker (YuE2 - 3-minute part BGM, instrumental or English vocal)
-                    self.generation.step = "audio"
-                    self.generation.progress = audio_from
-                    self.generation.set_message("audio", vocal=settings.vocal_mode)
-                    await self.broadcast_state("generation_progress")
-
-                    audio_path = scene_dir / "bgm.flac"
-                    lyrics_arg = ENGLISH_CHILL_LYRICS.get(time_slot, "") if settings.vocal_mode == "english_vocal" else ""
-                    await self._run_worker(
-                        "backend.workers.gen_audio",
-                        [
-                            "--mode",
-                            settings.execution_mode,
-                            "--prompt",
-                            prompts.audio,
-                            "--output",
-                            str(audio_path),
-                            "--duration",
-                            str(settings.mock_audio_duration_sec),
-                            "--time-slot",
-                            time_slot,
-                            "--vocal-mode",
-                            settings.vocal_mode,
-                            "--lyrics",
-                            lyrics_arg,
-                            "--bpm",
-                            str(bpm),
-                            "--mood",
-                            mood,
-                            "--comfyui-url",
-                            settings.comfyui_url,
-                            "--comfyui-output-dir",
-                            settings.comfyui_output_dir,
-                            "--command-template",
-                            settings.worker_commands.audio_command,
-                        ],
-                    )
-
-                    # Finalize metadata & promote to Slot B
+                async def publish(videos: list[str], cut_parts: list[dict[str, str]]) -> SceneMeta:
+                    """Save scene_meta.json: from here on the scene can play (Slot A, or Slot B)."""
                     self.generation.step = "finalizing"
-                    self.generation.progress = audio_to
                     self.generation.set_message("finalizing")
                     await self.broadcast_state("generation_progress")
-
                     actual_duration = await asyncio.to_thread(
-                        probe_audio_duration, audio_path, settings.mock_audio_duration_sec
+                        probe_audio_duration, scene_dir / "bgm.flac", settings.mock_audio_duration_sec
                     )
                     meta = SceneMeta(
                         scene_id=scene_id,
@@ -969,11 +831,7 @@ class SceneOrchestrator:
                         action=action.id,
                         unlocked_items=prop_ids,
                         prompts=prompts,
-                        files=SceneFiles(
-                            keyframe="keyframe.png",
-                            videos=video_files,
-                            audio="bgm.flac",
-                        ),
+                        files=SceneFiles(keyframe="keyframe.png", videos=videos, audio="bgm.flac"),
                         audio_duration_sec=actual_duration,
                         is_favorite=False,
                         source="buffer",
@@ -982,10 +840,9 @@ class SceneOrchestrator:
                         is_break_scene=action.is_break,
                         is_rare=action.is_rare,
                         scene_parts={axis: p.id for axis, p in {**scene_parts, **music_parts}.items()},
-                        cut_parts=cut_ids,
+                        cut_parts=cut_parts,
                         parts_summary=parts_summary,
                         character=char_name or "",
-                        roll_count=roll_count,
                     )
                     payload = self.storage.save_scene_meta(scene_dir, meta)
                     self._last_generated = payload
@@ -993,94 +850,88 @@ class SceneOrchestrator:
                         self._set_current(payload)
                     else:
                         self.next_scene = payload
+                    await self.broadcast_state("scene_ready")
                     return meta
 
-                promoted_to_current = self.current_scene is None
-                # Progress follows measured time on an RTX 4070 (2026-12-01): keyframe ~18 s, 124-frame video
-                # ~75 s (~95 s with model load), BGM ~60 s. The old split put the last two videos (~2.5 min)
-                # into 94-99 %, so the bar sat at 96 % as if it had hung.
-                if rolling:
-                    # BGM first, so the next song never waits for a video: H3 videos are 124 frames since 73 frames
-                    # drew flying leaves and specks (2026-12-01), and one cut + BGM no longer fits in a short song.
-                    # The scene goes out with the old cut in the new cut's slot; the new cut is made next and
-                    # replaces it. cut_parts follows the files, so a stop in between leaves the old cut recorded.
-                    slot = slots[0]
-                    meta = await publish([dict(c) for c in base.cut_parts], audio_from=0.0, audio_to=0.33)
-                    self.generation.set_message("next_cuts", action=action.id)
-                    await self.broadcast_state("scene_ready")
+                # 1. BGM: the next song is ready before any video is made
+                async with self._progress_stage("audio"):
+                    self.generation.step = "audio"
+                    self.generation.set_message("audio", vocal=settings.vocal_mode)
+                    await self.broadcast_state("generation_progress")
+                    await self._gen_audio(
+                        settings,
+                        prompt=prompts.audio,
+                        out=scene_dir / "bgm.flac",
+                        time_slot=time_slot,
+                        bpm=bpm,
+                        mood=mood,
+                    )
+                # the very first scene has no earlier cut to show, so it is saved once its video is made
+                meta = await publish(kept_names, kept_parts) if kept else None
 
-                    new_kf = scene_dir / f"new_{_keyframe_name(slot)}"
-                    new_video = scene_dir / f"new_{video_files[slot]}"
-                    try:
-                        self.generation.progress = 0.35
-                        await make_keyframe(0, new_kf, keep_loaded=False)
-                        self.generation.progress = 0.45
-                        await make_video(0, new_kf, new_video, keep_loaded=False)
-                        # replacing (not writing into) the linked files keeps the base scene's cut intact
-                        await asyncio.to_thread(os.replace, new_kf, scene_dir / _keyframe_name(slot))
-                        await asyncio.to_thread(os.replace, new_video, scene_dir / video_files[slot])
-                    finally:
-                        for tmp in (new_kf, new_video):
-                            await asyncio.to_thread(tmp.unlink, missing_ok=True)
-                    meta.cut_parts = cut_part_ids
-                    self._update_scene(self.storage.save_scene_meta(scene_dir, meta))
-                    await self._show_new_cut(scene_dir, video_files[slot])
+                # 2. keyframe and 3. video of the one new cut (temporary names, then moved into place)
+                new_kf = scene_dir / "new_keyframe.png"
+                new_video = scene_dir / f"new_{new_name}"
+                try:
+                    async with self._progress_stage("image"):
+                        self.generation.step = "image"
+                        self.generation.set_message("image", action=action.id)
+                        await self.broadcast_state("generation_progress")
+                        await self._gen_keyframe(
+                            settings,
+                            prompt=prompts.image,
+                            out=new_kf,
+                            time_slot=time_slot,
+                            action_id=action.id,
+                            prop_ids=prop_ids,
+                            char_path=char_path,
+                            keep_loaded=False,
+                        )
+                    async with self._progress_stage("video"):
+                        self.generation.set_message("video", action=action.id)
+                        await self._gen_video(
+                            settings,
+                            keyframe=new_kf,
+                            prompt=prompts.video,
+                            out=new_video,
+                            slot=len(kept),
+                            keep_loaded=False,
+                            upscale=self._upscale_plan(settings),
+                        )
+                    await asyncio.to_thread(os.replace, new_kf, keyframe_path)
+                    await asyncio.to_thread(os.replace, new_video, scene_dir / new_name)
+                finally:
+                    for tmp in (new_kf, new_video):
+                        await asyncio.to_thread(tmp.unlink, missing_ok=True)
+
+                if meta is None:
+                    was_empty = self.current_scene is None
+                    await publish([new_name], [cut_ids])
+                    promoted_to_current = was_empty
                 else:
-                    # New room: all keyframes (P-H3-Image stays loaded), the first cut's video, the BGM, then the
-                    # scene is published and the remaining videos are swapped in as soon as each is done.
-                    keyframe_paths = [scene_dir / _keyframe_name(s) for s in slots]
-                    # 3 cuts: keyframes 0-9 %, first video 9-35 %, BGM 35-60 %, cut 2 60-80 %, cut 3 80-100 %; one cut fills the bar alone
-                    after_first = 0.60 if n_gen > 1 else 1.0
-                    first_video_at = 0.15 * after_first
-                    audio_at = first_video_at + 0.5 * (after_first - first_video_at)
-                    for g_idx in range(n_gen):
-                        self.generation.progress = first_video_at * g_idx / n_gen
-                        await make_keyframe(g_idx, keyframe_paths[g_idx], keep_loaded=g_idx < n_gen - 1)
-
-                    self.generation.progress = first_video_at
-                    await make_video(0, keyframe_paths[0], scene_dir / video_files[slots[0]], keep_loaded=False)
-                    # the new cut goes on screen right away, replacing the oldest of the three
-                    await self._show_new_cut(scene_dir, video_files[slots[0]])
-                    # cuts still to come play the first new cut until they are swapped in
-                    for g_idx in range(1, n_gen):
-                        await asyncio.to_thread(
-                            shutil.copy2, scene_dir / video_files[slots[0]], scene_dir / video_files[slots[g_idx]]
-                        )
-
-                    await publish(cut_part_ids, audio_from=audio_at, audio_to=after_first)
-                    if promoted_to_current:
-                        # its first cut is already real; the placeholder slots are replaced first
-                        self._pool_ages[slots[0]] = time.time()
-                    if n_gen > 1:
-                        self.generation.set_message("remaining_cuts", action=action.id)
-                        await self.broadcast_state("scene_ready")
-                    for g_idx in range(1, n_gen):
-                        self.generation.progress = after_first + (1.0 - after_first) * (g_idx - 1) / (n_gen - 1)
-                        await make_video(
-                            g_idx,
-                            keyframe_paths[g_idx],
-                            scene_dir / video_files[slots[g_idx]],
-                            keep_loaded=g_idx < n_gen - 1,
-                        )
-                        await self._show_new_cut(scene_dir, video_files[slots[g_idx]])
+                    promoted_to_current = False
+                    meta.files.videos = [*kept_names, new_name]
+                    meta.cut_parts = [*kept_parts, cut_ids]
+                    self._update_scene(self.storage.save_scene_meta(scene_dir, meta))
+                if not promoted_to_current:
+                    # the new cut replaces the oldest cut on screen right away (not only from the next song)
+                    await self._show_new_cut(scene_dir, new_name, limit=cuts_on_screen)
 
                 self.generation.is_running = False
                 self.generation.step = "idle"
-                self.generation.progress = 1.0
+                self.generation.progress = self.generation.progress_to = 1.0
                 self.generation.completed_count += 1
-                self.generation.set_message(
-                    "first_ready" if promoted_to_current else "next_ready", action=action.id
-                )
+                self.generation.set_message("first_ready" if promoted_to_current else "next_ready", action=action.id)
                 await self.broadcast_state("generation_completed")
 
-                # Slot B empty (this scene went straight to Slot A or already started playing): build the next
-                # scene; otherwise keep making cuts for the pool while this song still has time left.
+                # Slot B empty (this scene went straight to Slot A or already started playing): make the next one
                 self._continue_generation()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 self.generation.is_running = False
                 self.generation.step = "error"
+                self.generation.stage_started_at = None
                 self.generation.last_error = str(exc)
                 self.generation.set_message("error")
                 await self.broadcast_state("generation_error")

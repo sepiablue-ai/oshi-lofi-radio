@@ -7,10 +7,10 @@ Every part you add multiplies the number of combinations.
 
 | File | Axis | Drawn per |
 |---|---|---|
-| `season.md` | season | room (shared by the 3 cuts) |
-| `weather.md` | weather | room (shared by the 3 cuts) |
+| `season.md` | season | song |
+| `weather.md` | weather | song |
 | `location.md` | location (study desk, bed, kotatsu, ...) | cut |
-| `decor.md` | room decor | cut |
+| `decor.md` | interior decor | cut |
 | `props.md` | props | 1–2 per cut |
 | `pose.md` | action / pose | cut |
 | `framing.md` | framing | cut |
@@ -46,7 +46,7 @@ Besides a part's `tags`, these tags are added automatically:
 - `time:morning` / `time:daytime` / `time:evening` / `time:night`
 - `<axis>:<part_id>` (e.g. `season:winter`, `weather:light_rain`)
 
-Music parts are drawn again for every song, even in the same room, avoiding the previous song's parts. The score (key, chord progression, melody rhythm) is also randomized per song.
+Music parts are drawn again for every song too, avoiding the previous song's parts. The score (key, chord progression, melody rhythm) is also randomized per song.
 Putting `mood:major` / `mood:minor` in the `tags` of a `music_genre.md` part decides whether the score is in a major or minor key (otherwise the time of day decides).
 
 If a part in `props.md` has `item:<ID>` in its `tags`, motions and poses can use it in `requires` (e.g. `item:ceramic_mug`).
@@ -62,10 +62,13 @@ Labels and the comments inside the axis files are written in Japanese, since the
   Write "as in the first frame" instead, e.g. `keeps the same gaze and pose as in the first frame`.
 - Avoid negative wording (`no ...`, `never ...`) where possible.
 - No large motions. These are loop videos, so use slow, small motions that return to the start.
-- No floating things (leaves, petals, clouds, rain, snow, twinkling stars) and no glittering light. They turn into leaves flying through the room, or dark smudges and sparkling spots in the sky.
+- No floating things (leaves, petals, clouds, rain, snow, twinkling stars) and no glittering light. They turn into leaves flying around indoors, or dark smudges and sparkling spots in the sky.
 - Keep things that read as points of light out of the image prompts too (fairy lights, starry skies, a star projector, city bokeh, droplets on windows or glasses, a glass wind chime). In the video they start glittering (2026-11-30).
-- Do not mention wind (breeze etc.) in video prompts (it invites leaves blowing into the room).
-- The main cause of green leaves and specks of light drifting through the room was the video length, not the prompt. At 73 frames (3 s) they appeared in 20-50% of the videos whatever wording was removed; with the same keyframe, prompt and seed at 124 frames they were gone. Videos are never shorter than H3's trained minimum of 124 frames (2026-12-01). Even at 124 frames, setting Sol-Attn `extra_tokens` to 0 drew leaves on the floor in 1 of 3 seeds (none with 256 on the same seed), so `extra_tokens` stays at 256. 124 frames with 256 has not been shown to never produce them (2026-12-01).
+- Do not mention wind (breeze etc.) in video prompts (it invites leaves blowing indoors).
+- Never write negations (no zoom, without ...) in prompts. The negated word itself takes effect and invites that motion. Describe the wanted state positively.
+- The video worker states the camera positively, as the official guide does: "The camera holds a static shot at the same distance from her for the whole shot ...". Do not write camera moves or close-ups in a part's video line.
+- Some videos move in on her face midway (2026-12-01): 2 of 14 with "fixed static camera" alone (both `sketching`), 2 of 5 after adding "no zoom, no camera movement, no cut to a close-up" (`sketching` and `holding_mug`). `sketching` was removed and the negations were replaced by the positive sentence above; whether it helps is still being checked.
+- The main cause of green leaves and specks of light drifting around indoors was the video length, not the prompt. At 73 frames (3 s) they appeared in 20-50% of the videos whatever wording was removed; with the same keyframe, prompt and seed at 124 frames they were gone. Videos are never shorter than H3's trained minimum of 124 frames (2026-12-01). Even at 124 frames, setting Sol-Attn `extra_tokens` to 0 drew leaves on the floor in 1 of 3 seeds (none with 256 on the same seed), so `extra_tokens` stays at 256. 124 frames with 256 has not been shown to never produce them (2026-12-01).
 
 ## After adding a part
 

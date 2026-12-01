@@ -240,6 +240,8 @@ def build_scene_prompts(
         video_of("season"),
         video_of("decor"),
         "very slow calm movement",
+        # The camera is described positively in gen_video's H3 wrapper (official guide: "The camera holds a static
+        # shot"). Negations such as "no zoom" name the motion and invited it (2 of 5 videos zoomed, 2026-12-01).
         "gaze, pose and framing stay exactly as in the first frame",
         "keep character identity and background strictly stable",
         "first frame matches last frame seamlessly",

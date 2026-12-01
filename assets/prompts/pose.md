@@ -35,14 +35,6 @@
 - video: keeps the same gaze and pose as in the first frame, pen resting lightly on the study notes, very slow gentle breathing, gentle closed-mouth smile with lips staying closed, one soft natural blink
 - tags: pen, book
 
-## sketching
-- label: スケッチブックに絵を描く
-- label_en: Sketching
-- weight: 1.8
-- image: drawing in a small open sketchbook with a colored pencil, a few colored pencils scattered in front of her, gentle closed-mouth smile, lips softly closed, bright open eyes
-- video: keeps the same gaze and pose as in the first frame, tiny gentle pencil strokes on the sketchbook, very slow subtle breathing, gentle closed-mouth smile with lips staying closed, one slow natural blink
-- tags: pen
-
 ## thinking_cheek
 - label: 頬杖をついて考えごと
 - label_en: Lost in thought

@@ -58,7 +58,8 @@ export function VideoStage({ scene, crossfadeSec, currentTime }: VideoStageProps
       setRotation({ sceneId, index: 0, startTime: 0 });
       return;
     }
-    const swapped = videoUrls.findIndex((url, i) => prev.urls[i] !== undefined && prev.urls[i] !== url);
+    // a cut replaced in place, or added while fewer cuts than the setting are on screen
+    const swapped = videoUrls.findIndex((url, i) => prev.urls[i] !== url);
     if (swapped >= 0) setRotation({ sceneId, index: swapped, startTime: Math.max(0, currentTime) });
   }, [sceneId, urlsKey]);
 

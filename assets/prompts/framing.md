@@ -1,6 +1,6 @@
 # 構図（カットごと）
 
-動画は固定カメラです。カメラの動きは書かず、画角だけを決めます。
+画角は基準絵だけで決めます。動画のカメラは、動画ワーカーが「最初から最後まで同じ距離で静止した画を保つ」と肯定文で指定しています（ここにカメラの動きは書きません）。
 
 ## three_quarter
 - label: 斜め前から
@@ -15,7 +15,7 @@
 - image: candid side-three-quarter view from beside her, medium shot
 
 ## wide_room
-- label: 少し引きで部屋ごと
+- label: 少し引きで室内ごと
 - label_en: Wide room view
 - weight: 1.5
 - image: slightly wide shot showing the cozy room around her, character in the middle ground
