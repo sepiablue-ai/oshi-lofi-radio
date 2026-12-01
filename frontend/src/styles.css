@@ -100,12 +100,7 @@ body,
 
 .app-shell.hud-faded .top-hud,
 .app-shell.hud-faded .bottom-dock {
-  opacity: 0.08;
-}
-
-.app-shell.hud-faded .top-hud:hover,
-.app-shell.hud-faded .bottom-dock:hover {
-  opacity: 1;
+  opacity: 0;
 }
 
 .brand-cluster,
